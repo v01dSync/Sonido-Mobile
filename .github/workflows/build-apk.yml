@@ -68,16 +68,17 @@ jobs:
             build --release
 
       - name: Generate UniFFI Kotlin bindings
+        working-directory: sonido-core
         run: |
-          cargo build --manifest-path sonido-core/Cargo.toml --lib --bin uniffi-bindgen
-          ./sonido-core/target/debug/uniffi-bindgen generate \
-            --library ./sonido-core/target/debug/libsonido_core.so \
+          cargo build --lib --bin uniffi-bindgen
+          ./target/debug/uniffi-bindgen generate \
+            --library ./target/debug/libsonido_core.so \
             --language kotlin \
-            --out-dir sonido-core/bindings/kotlin \
+            --out-dir bindings/kotlin \
             --no-format
-          mkdir -p android/app/src/main/java/uniffi/sonido_core
-          cp sonido-core/bindings/kotlin/uniffi/sonido_core/sonido_core.kt \
-            android/app/src/main/java/uniffi/sonido_core/sonido_core.kt
+          mkdir -p ../android/app/src/main/java/uniffi/sonido_core
+          cp bindings/kotlin/uniffi/sonido_core/sonido_core.kt \
+            ../android/app/src/main/java/uniffi/sonido_core/sonido_core.kt
 
       - name: Set up Gradle 9.9.2
         uses: gradle/actions/setup-gradle@v4
