@@ -1,0 +1,674 @@
+package com.sonido.mobile.data
+
+import android.content.Context
+import android.util.Log
+import com.sonido.mobile.platform.AndroidPlatformBridge
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import uniffi.sonido_core.AudioFrame
+import uniffi.sonido_core.ColorPalette
+import uniffi.sonido_core.DiscoveredSpotifyPlaylist
+import uniffi.sonido_core.DownloadedTrackItem
+import uniffi.sonido_core.EqConfig
+import uniffi.sonido_core.EqStateResponse
+import uniffi.sonido_core.LyricsTrack
+import uniffi.sonido_core.PlaybackSnapshot
+import uniffi.sonido_core.ResolverStatus
+import uniffi.sonido_core.SonidoCore
+import uniffi.sonido_core.SonidoEventListener
+import uniffi.sonido_core.SyncedLibraryPayload
+import uniffi.sonido_core.TrackInfo
+
+enum class UiStyle(val key: String, val label: String) {
+    LIQUID_GLASS("liquid_glass", "Liquid Glass"),
+    SOLID_EXPRESSIVE("solid_expressive", "Solid Expressive");
+
+    companion object {
+        fun fromKey(key: String?): UiStyle =
+            entries.firstOrNull { it.key == key } ?: LIQUID_GLASS
+    }
+}
+
+class SonidoRepository(context: Context) : SonidoEventListener {
+
+    companion object {
+        private const val TAG = "SonidoRepository"
+        private const val PREFS_NAME = "sonido_mobile_prefs"
+        private const val KEY_DARK_MODE = "dark_mode"
+        private const val KEY_UI_STYLE = "ui_style"
+        private const val KEY_AUTO_ADD = "auto_add_enabled"
+        private const val KEY_ROMANIZE = "romanize_lyrics"
+        private const val KEY_LIKED_IDS = "liked_track_ids"
+        const val DEFAULT_SAMPLE_RATE = 48_000u
+    }
+
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val core: SonidoCore = SonidoCore(
+        dataDir = appContext.filesDir.absolutePath,
+        sampleRate = DEFAULT_SAMPLE_RATE,
+        bridge = AndroidPlatformBridge(appContext)
+    ).apply {
+        setEventListener(this@SonidoRepository)
+    }
+
+    private val _playback = MutableStateFlow(core.getPlaybackState())
+    val playback: StateFlow<PlaybackSnapshot> = _playback.asStateFlow()
+
+    private val _audioFrame = MutableStateFlow<AudioFrame?>(null)
+    val audioFrame: StateFlow<AudioFrame?> = _audioFrame.asStateFlow()
+
+    private val _palette = MutableStateFlow(core.getCurrentPalette())
+    val palette: StateFlow<ColorPalette> = _palette.asStateFlow()
+
+    private val _lyrics = MutableStateFlow<LyricsTrack?>(core.getCurrentLyrics())
+    val lyrics: StateFlow<LyricsTrack?> = _lyrics.asStateFlow()
+
+    private val _lyricsProvider = MutableStateFlow(core.getLyricsProvider())
+    val lyricsProvider: StateFlow<String> = _lyricsProvider.asStateFlow()
+
+    private val _lyricsOffsetMs = MutableStateFlow(0L)
+    val lyricsOffsetMs: StateFlow<Long> = _lyricsOffsetMs.asStateFlow()
+
+    private val _romanizeLyrics = MutableStateFlow(prefs.getBoolean(KEY_ROMANIZE, false))
+    val romanizeLyrics: StateFlow<Boolean> = _romanizeLyrics.asStateFlow()
+
+    private val _library = MutableStateFlow(core.getAccountsLibrary())
+    val library: StateFlow<SyncedLibraryPayload> = _library.asStateFlow()
+
+    private val _eqState = MutableStateFlow(core.getEqState())
+    val eqState: StateFlow<EqStateResponse> = _eqState.asStateFlow()
+
+    private val _resolverStatus = MutableStateFlow(core.getResolverStatus())
+    val resolverStatus: StateFlow<ResolverStatus> = _resolverStatus.asStateFlow()
+
+    private val _downloads = MutableStateFlow<List<DownloadedTrackItem>>(core.getDownloadedTracks())
+    val downloads: StateFlow<List<DownloadedTrackItem>> = _downloads.asStateFlow()
+
+    private val _localTracks = MutableStateFlow<List<TrackInfo>>(emptyList())
+    val localTracks: StateFlow<List<TrackInfo>> = _localTracks.asStateFlow()
+
+    private val _queue = MutableStateFlow<List<TrackInfo>>(emptyList())
+    val queue: StateFlow<List<TrackInfo>> = _queue.asStateFlow()
+
+    private val _queueIndex = MutableStateFlow(-1)
+    val queueIndex: StateFlow<Int> = _queueIndex.asStateFlow()
+
+    private val _shuffleEnabled = MutableStateFlow(false)
+    val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
+
+    private val _shuffleOrder = MutableStateFlow<List<String>>(emptyList())
+    val shuffleOrder: StateFlow<List<String>> = _shuffleOrder.asStateFlow()
+
+    private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
+    val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
+
+    private val _autoAddEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_ADD, true))
+    val autoAddEnabled: StateFlow<Boolean> = _autoAddEnabled.asStateFlow()
+
+    private val _darkMode = MutableStateFlow(prefs.getBoolean(KEY_DARK_MODE, true))
+    val darkMode: StateFlow<Boolean> = _darkMode.asStateFlow()
+
+    private val _uiStyle = MutableStateFlow(UiStyle.fromKey(prefs.getString(KEY_UI_STYLE, UiStyle.LIQUID_GLASS.key)))
+    val uiStyle: StateFlow<UiStyle> = _uiStyle.asStateFlow()
+
+    private val _likedIds = MutableStateFlow(prefs.getStringSet(KEY_LIKED_IDS, emptySet())?.toSet() ?: emptySet())
+    val likedIds: StateFlow<Set<String>> = _likedIds.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private var lastListenedTrackId: String? = null
+    private var lastTickMs: Long = 0L
+    private var accumulatedListenMs: Long = 0L
+    private var recordedListenForTrack: Boolean = false
+
+    var onServiceStateInvalidated: (() -> Unit)? = null
+
+    init {
+        val lib = _library.value
+        if (lib.accounts.youtubeMusic.connected || lib.accounts.spotify.connected) {
+            scope.launch {
+                runCatching { core.syncAccountsLibrary() }
+                    .onFailure { Log.w(TAG, "Initial account sync failed: ${it.message}") }
+            }
+        }
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun playFromQueue(tracks: List<TrackInfo>, index: Int) {
+        if (tracks.isEmpty()) return
+        val safeIdx = index.coerceIn(0, tracks.lastIndex)
+        val anchorId = tracks[safeIdx].id
+        _queue.value = tracks
+        _queueIndex.value = safeIdx
+        if (_shuffleEnabled.value) {
+            _shuffleOrder.value = PlaybackOrder.buildShuffleOrder(tracks.map { it.id }, anchorId = anchorId)
+        }
+        playTrackInternal(tracks[safeIdx])
+    }
+
+    fun playSingleTrack(track: TrackInfo) {
+        val existingIdx = _queue.value.indexOfFirst { it.id == track.id }
+        if (existingIdx >= 0) {
+            _queueIndex.value = existingIdx
+            if (_shuffleEnabled.value) {
+                _shuffleOrder.value = PlaybackOrder.syncShuffleOrder(
+                    _shuffleOrder.value,
+                    _queue.value.map { it.id },
+                    anchorId = track.id
+                )
+            }
+        } else {
+            _queue.value = listOf(track)
+            _queueIndex.value = 0
+            if (_shuffleEnabled.value) {
+                _shuffleOrder.value = listOf(track.id)
+            }
+        }
+        playTrackInternal(track)
+    }
+
+    fun playNext(track: TrackInfo) {
+        val current = _queue.value.toMutableList()
+        val curTrackId = _queue.value.getOrNull(_queueIndex.value)?.id
+        val existingIdx = current.indexOfFirst { it.id == track.id }
+        if (existingIdx == _queueIndex.value && existingIdx >= 0) return
+        if (existingIdx >= 0) {
+            current.removeAt(existingIdx)
+            if (existingIdx < _queueIndex.value) {
+                _queueIndex.value = (_queueIndex.value - 1).coerceAtLeast(0)
+            }
+        }
+        val insertIdx = (_queueIndex.value + 1).coerceIn(0, current.size)
+        current.add(insertIdx, track)
+        _queue.value = current
+        if (_shuffleEnabled.value) {
+            _shuffleOrder.value = PlaybackOrder.syncShuffleOrder(
+                _shuffleOrder.value,
+                current.map { it.id },
+                anchorId = curTrackId,
+                insertNextId = track.id
+            )
+        }
+        _statusMessage.value = "Playing next: ${track.title}"
+    }
+
+    fun addToQueue(track: TrackInfo) {
+        if (_queue.value.none { it.id == track.id }) {
+            val updated = _queue.value + track
+            _queue.value = updated
+            if (_shuffleEnabled.value) {
+                val curId = _queue.value.getOrNull(_queueIndex.value)?.id
+                _shuffleOrder.value = PlaybackOrder.syncShuffleOrder(
+                    _shuffleOrder.value,
+                    updated.map { it.id },
+                    anchorId = curId
+                )
+            }
+            _statusMessage.value = "Added to queue: ${track.title}"
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        val list = _queue.value.toMutableList()
+        if (index !in list.indices) return
+        list.removeAt(index)
+        _queue.value = list
+        if (list.isEmpty()) {
+            _queueIndex.value = -1
+            stop()
+            return
+        }
+        val cur = _queueIndex.value
+        if (index < cur) {
+            _queueIndex.value = (cur - 1).coerceAtLeast(0)
+        } else if (index == cur) {
+            val nextIdx = cur.coerceIn(0, list.lastIndex)
+            _queueIndex.value = nextIdx
+            playTrackInternal(list[nextIdx])
+        }
+    }
+
+    private fun playTrackInternal(track: TrackInfo) {
+        resetListenTracker(track.id)
+        _lyricsOffsetMs.value = 0L
+        scope.launch {
+            _statusMessage.value = "Loading ${track.title}..."
+            runCatching { core.playTrack(track) }
+                .onSuccess { snap ->
+                    _playback.value = snap
+                    _statusMessage.value = null
+                    onServiceStateInvalidated?.invoke()
+                    prefetchNextInQueue()
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.message ?: "Playback failed"
+                    _playback.value = core.getPlaybackState()
+                    onServiceStateInvalidated?.invoke()
+                }
+        }
+    }
+
+    fun playLocalFile(path: String) {
+        scope.launch {
+            runCatching { core.playFile(path) }
+                .onSuccess { snap ->
+                    _playback.value = snap
+                    snap.currentTrack?.let { t ->
+                        resetListenTracker(t.id)
+                        if (_localTracks.value.none { it.id == t.id }) {
+                            _localTracks.value = listOf(t) + _localTracks.value
+                        }
+                        if (_queue.value.none { it.id == t.id }) {
+                            _queue.value = listOf(t) + _queue.value
+                            _queueIndex.value = 0
+                        }
+                    }
+                    onServiceStateInvalidated?.invoke()
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.message ?: "Failed playing local file"
+                }
+        }
+    }
+
+    fun togglePlayPause() {
+        _playback.value = core.togglePlayPause()
+        onServiceStateInvalidated?.invoke()
+    }
+
+    fun setPlaying(playing: Boolean) {
+        _playback.value = core.setPlaying(playing)
+        onServiceStateInvalidated?.invoke()
+    }
+
+    fun seekTo(positionMs: Long) {
+        runCatching { core.seekTo(positionMs.coerceAtLeast(0L).toULong()) }
+            .onSuccess { snap ->
+                _playback.value = snap
+                onServiceStateInvalidated?.invoke()
+            }
+    }
+
+    fun setVolume(volume: Float) {
+        _playback.value = core.setVolume(volume)
+    }
+
+    fun stop() {
+        _playback.value = core.stopPlayback()
+        onServiceStateInvalidated?.invoke()
+    }
+
+    fun toggleShuffle() {
+        val next = !_shuffleEnabled.value
+        _shuffleEnabled.value = next
+        if (next) {
+            val curId = _queue.value.getOrNull(_queueIndex.value)?.id
+            _shuffleOrder.value = PlaybackOrder.buildShuffleOrder(
+                _queue.value.map { it.id },
+                anchorId = curId
+            )
+        }
+    }
+
+    fun cycleRepeatMode() {
+        _repeatMode.value = _repeatMode.value.next()
+    }
+
+    fun toggleAutoAdd() {
+        val next = !_autoAddEnabled.value
+        _autoAddEnabled.value = next
+        prefs.edit().putBoolean(KEY_AUTO_ADD, next).apply()
+    }
+
+    fun setDarkMode(enabled: Boolean) {
+        _darkMode.value = enabled
+        prefs.edit().putBoolean(KEY_DARK_MODE, enabled).apply()
+    }
+
+    fun setUiStyle(style: UiStyle) {
+        _uiStyle.value = style
+        prefs.edit().putString(KEY_UI_STYLE, style.key).apply()
+    }
+
+    fun toggleLike(track: TrackInfo) {
+        val set = _likedIds.value.toMutableSet()
+        if (!set.add(track.id)) {
+            set.remove(track.id)
+        }
+        _likedIds.value = set
+        prefs.edit().putStringSet(KEY_LIKED_IDS, set).apply()
+    }
+
+    fun nextTrack(isAuto: Boolean = false): Boolean {
+        val list = _queue.value
+        if (list.isEmpty()) return false
+        val order = PlaybackOrder.resolveOrderIndices(list, _shuffleEnabled.value, _shuffleOrder.value)
+        val nextIdx = PlaybackOrder.getNextTrackIndex(
+            queueLength = list.size,
+            currentIndex = _queueIndex.value,
+            order = order,
+            repeatMode = _repeatMode.value,
+            isAuto = isAuto
+        )
+        if (nextIdx == null) {
+            if (_autoAddEnabled.value) {
+                scope.launch { autoAppendRecommendations() }
+                return true
+            }
+            return false
+        }
+        if (isAuto && _repeatMode.value == RepeatMode.ONE && nextIdx == _queueIndex.value) {
+            seekTo(0L)
+            setPlaying(true)
+            return true
+        }
+        _queueIndex.value = nextIdx
+        playTrackInternal(list[nextIdx])
+        return true
+    }
+
+    fun previousTrack(): Boolean {
+        val snap = _playback.value
+        if (snap.positionMs > 3500u) {
+            seekTo(0L)
+            return true
+        }
+        val list = _queue.value
+        if (list.isEmpty()) return false
+        val order = PlaybackOrder.resolveOrderIndices(list, _shuffleEnabled.value, _shuffleOrder.value)
+        val prevIdx = PlaybackOrder.getPreviousTrackIndex(list.size, _queueIndex.value, order) ?: return false
+        _queueIndex.value = prevIdx
+        playTrackInternal(list[prevIdx])
+        return true
+    }
+
+    suspend fun search(query: String, source: String = "all"): List<TrackInfo> {
+        return core.searchSongs(query, source)
+    }
+
+    suspend fun loadPlaylistTracks(provider: String, playlistId: String): List<TrackInfo> {
+        return core.getPlaylistTracks(provider, playlistId)
+    }
+
+    fun setLyricsProviderAndRefresh(provider: String) {
+        _lyricsProvider.value = provider
+        core.setLyricsProvider(provider)
+        val track = _playback.value.currentTrack ?: return
+        scope.launch {
+            runCatching { core.fetchLyrics(track, provider) }
+                .onSuccess { _lyrics.value = it }
+        }
+    }
+
+    fun refreshCurrentLyrics() {
+        val track = _playback.value.currentTrack ?: return
+        scope.launch {
+            runCatching { core.fetchLyrics(track, _lyricsProvider.value) }
+                .onSuccess { _lyrics.value = it }
+        }
+    }
+
+    fun toggleRomanizeLyrics() {
+        val next = !_romanizeLyrics.value
+        _romanizeLyrics.value = next
+        prefs.edit().putBoolean(KEY_ROMANIZE, next).apply()
+    }
+
+    fun adjustLyricsOffset(deltaMs: Long) {
+        _lyricsOffsetMs.value = (_lyricsOffsetMs.value + deltaMs).coerceIn(-10_000L, 10_000L)
+    }
+
+    fun resetLyricsOffset() {
+        _lyricsOffsetMs.value = 0L
+    }
+
+    fun selectEqPreset(preset: String): EqStateResponse {
+        val res = core.selectEqPreset(preset)
+        _eqState.value = res
+        return res
+    }
+
+    fun setEqConfig(config: EqConfig): EqStateResponse {
+        val res = core.setEqConfig(config)
+        _eqState.value = res
+        return res
+    }
+
+    fun importAutoeqText(name: String?, text: String): Result<EqStateResponse> {
+        return runCatching {
+            val res = core.importAutoeqText(name, text)
+            _eqState.value = res
+            res
+        }
+    }
+
+    fun refreshTasteAsync() {
+        scope.launch {
+            runCatching { core.refreshTasteRecommendations() }
+                .onSuccess { _library.value = it }
+                .onFailure { _statusMessage.value = "Refresh failed: ${it.message}" }
+        }
+    }
+
+    fun syncAccountsAsync() {
+        scope.launch {
+            runCatching { core.syncAccountsLibrary() }
+                .onSuccess { _library.value = it }
+                .onFailure { _statusMessage.value = "Sync failed: ${it.message}" }
+        }
+    }
+
+    fun disconnectYtm() {
+        _library.value = core.disconnectYtmAccount()
+    }
+
+    fun disconnectSpotify() {
+        _library.value = core.disconnectSpotifyAccount()
+    }
+
+    suspend fun connectYtmCookiesSync(cookies: String): Result<SyncedLibraryPayload> {
+        return runCatching { core.connectYtmCookies(cookies) }
+            .onSuccess {
+                _library.value = it
+                _statusMessage.value = null
+            }
+    }
+
+    suspend fun connectSpotifyCookieSync(cookies: String): Result<SyncedLibraryPayload> {
+        return runCatching { core.connectSpotifyCookie(cookies) }
+            .onSuccess {
+                _library.value = it
+                _statusMessage.value = null
+            }
+    }
+
+    suspend fun connectSpotifyWebSessionSync(
+        spDc: String,
+        accessToken: String,
+        clientToken: String?,
+        expiresAtMs: ULong?,
+        displayNameHint: String?,
+        avatarHint: String?,
+        discoveredPlaylists: List<DiscoveredSpotifyPlaylist>
+    ): Result<SyncedLibraryPayload> {
+        return runCatching {
+            core.connectSpotifyWebSession(
+                spDc = spDc,
+                accessToken = accessToken,
+                clientToken = clientToken,
+                expiresAtMs = expiresAtMs,
+                displayNameHint = displayNameHint,
+                avatarHint = avatarHint,
+                discoveredPlaylists = discoveredPlaylists
+            )
+        }.onSuccess {
+            _library.value = it
+            _statusMessage.value = null
+        }
+    }
+
+    suspend fun connectSpotifyAccountSync(clientId: String?): Result<SyncedLibraryPayload> {
+        return runCatching { core.connectSpotifyAccount(clientId) }
+            .onSuccess {
+                _library.value = it
+                _statusMessage.value = null
+            }
+    }
+
+    suspend fun importSpotifyLinkSync(url: String): Result<SyncedLibraryPayload> {
+        return runCatching { core.importSpotifyLink(url) }
+            .onSuccess {
+                _library.value = it
+                _statusMessage.value = null
+            }
+    }
+
+    fun downloadTrackAsync(track: TrackInfo) {
+        scope.launch {
+            _statusMessage.value = "Downloading ${track.title}..."
+            runCatching { core.downloadTrack(track) }
+                .onSuccess {
+                    _resolverStatus.value = it
+                    _downloads.value = core.getDownloadedTracks()
+                    _statusMessage.value = "Downloaded ${track.title}"
+                }
+                .onFailure { _statusMessage.value = "Download failed: ${it.message}" }
+        }
+    }
+
+    fun removeDownload(key: String) {
+        runCatching { core.removeDownloadedTrack(key) }
+            .onSuccess {
+                _resolverStatus.value = it
+                _downloads.value = core.getDownloadedTracks()
+            }
+    }
+
+    fun setDownloadConfig(maxBytes: Long?, autoCachePlays: Int?) {
+        val status = core.setDownloadConfig(
+            maxBytes = maxBytes?.coerceAtLeast(0L)?.toULong(),
+            autoCachePlays = autoCachePlays?.coerceAtLeast(1)?.toUInt()
+        )
+        _resolverStatus.value = status
+    }
+
+    fun clearAudioCache() {
+        runCatching { core.clearAudioCache() }
+            .onSuccess {
+                _resolverStatus.value = it
+                _downloads.value = core.getDownloadedTracks()
+                _statusMessage.value = "Cleared cached downloads"
+            }
+    }
+
+    fun refreshDownloads() {
+        _resolverStatus.value = core.getResolverStatus()
+        _downloads.value = core.getDownloadedTracks()
+    }
+
+    fun scanAndStoreLocalPaths(paths: List<String>): List<TrackInfo> {
+        val scanned = core.scanFiles(paths)
+        _localTracks.value = scanned
+        return scanned
+    }
+
+    private fun prefetchNextInQueue() {
+        val list = _queue.value
+        if (list.isEmpty()) return
+        val order = PlaybackOrder.resolveOrderIndices(list, _shuffleEnabled.value, _shuffleOrder.value)
+        val nextIdx = PlaybackOrder.getNextTrackIndex(
+            queueLength = list.size,
+            currentIndex = _queueIndex.value,
+            order = order,
+            repeatMode = _repeatMode.value,
+            isAuto = true
+        ) ?: return
+        if (nextIdx != _queueIndex.value && nextIdx in list.indices) {
+            val next = list[nextIdx]
+            scope.launch { runCatching { core.prefetchTrack(next) } }
+        }
+    }
+
+    private suspend fun autoAppendRecommendations() {
+        val current = _playback.value.currentTrack ?: _queue.value.lastOrNull() ?: return
+        val existingIds = _queue.value.map { it.id }
+        val existingKeys = _queue.value.map { "${it.title.lowercase()}|${it.artist.lowercase()}" }
+        runCatching { core.getAutoplayRecommendations(current, existingIds, existingKeys, 6u) }
+            .onSuccess { recs ->
+                if (recs.isNotEmpty()) {
+                    val startIdx = _queue.value.size
+                    val updated = _queue.value + recs
+                    playFromQueue(updated, startIdx)
+                }
+            }
+    }
+
+    private fun resetListenTracker(trackId: String) {
+        lastListenedTrackId = trackId
+        lastTickMs = System.currentTimeMillis()
+        accumulatedListenMs = 0L
+        recordedListenForTrack = false
+    }
+
+    override fun onAudioFrame(frame: AudioFrame) {
+        val now = System.currentTimeMillis()
+        _audioFrame.value = frame
+        val snap = core.getPlaybackState()
+        _playback.value = snap
+
+        val track = snap.currentTrack
+        if (frame.isPlaying && track != null && track.id == lastListenedTrackId) {
+            val delta = (now - lastTickMs).coerceIn(0L, 500L)
+            accumulatedListenMs += delta
+            if (!recordedListenForTrack && accumulatedListenMs >= 30_000L) {
+                recordedListenForTrack = true
+                scope.launch {
+                    core.recordTrackListen(track, accumulatedListenMs.toULong())
+                }
+            }
+        }
+        lastTickMs = now
+    }
+
+    override fun onPlaybackEnded() {
+        _playback.value = core.getPlaybackState()
+        if (!nextTrack(isAuto = true)) {
+            onServiceStateInvalidated?.invoke()
+        }
+    }
+
+    override fun onPlaybackError(message: String) {
+        _statusMessage.value = message
+        _playback.value = core.getPlaybackState()
+        onServiceStateInvalidated?.invoke()
+    }
+
+    override fun onPaletteUpdated(palette: ColorPalette) {
+        _palette.value = palette
+    }
+
+    override fun onLyricsUpdated(lyrics: LyricsTrack) {
+        _lyrics.value = lyrics
+    }
+
+    override fun onAccountsUpdated(payload: SyncedLibraryPayload) {
+        _library.value = payload
+    }
+
+    override fun onDownloadsUpdated(status: ResolverStatus) {
+        _resolverStatus.value = status
+        _downloads.value = core.getDownloadedTracks()
+    }
+}

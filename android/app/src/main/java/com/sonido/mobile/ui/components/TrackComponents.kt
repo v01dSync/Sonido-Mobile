@@ -1,0 +1,317 @@
+package com.sonido.mobile.ui.components
+
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddToQueue
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import com.sonido.mobile.data.UiStyle
+import com.sonido.mobile.ui.theme.LocalSonidoSurfaces
+import com.sonido.mobile.ui.theme.LocalSonidoUiStyle
+import com.sonido.mobile.ui.theme.SonidoColors
+import uniffi.sonido_core.TrackInfo
+
+@Composable
+fun CoverArt(
+    coverUrl: String?,
+    coverDataUrl: String?,
+    size: Dp = 50.dp,
+    cornerRadius: Dp = 10.dp,
+    modifier: Modifier = Modifier
+) {
+    val decodedBitmap = remember(coverDataUrl) {
+        coverDataUrl?.substringAfter("base64,", "")?.takeIf { it.isNotEmpty() }?.let { b64 ->
+            runCatching {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF273445), Color(0xFF141B26))
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            decodedBitmap != null -> {
+                Image(
+                    bitmap = decodedBitmap,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+            !coverUrl.isNullOrBlank() -> {
+                AsyncImage(
+                    model = coverUrl,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+            else -> {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color(0xAAFFFFFF),
+                    modifier = Modifier.size(size * 0.45f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TrackRow(
+    track: TrackInfo,
+    isActive: Boolean,
+    darkTheme: Boolean,
+    onClick: () -> Unit,
+    onMoreClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val uiStyle = LocalSonidoUiStyle.current
+    val surfaces = LocalSonidoSurfaces.current
+    val isSolid = uiStyle == UiStyle.SOLID_EXPRESSIVE
+    val activeBg = when {
+        isSolid && darkTheme -> Color(0xFF282B20)
+        isSolid -> Color(0xFFE7E2D4)
+        darkTheme -> Color(0x22FFFFFF)
+        else -> Color(0x16285F73)
+    }
+    val activeBorder = if (!isSolid && isActive && darkTheme) Color(0x36FFFFFF) else Color.Transparent
+    val titleColor = when {
+        isActive && isSolid && darkTheme -> Color.White
+        isActive && isSolid -> SonidoColors.InkDark
+        isActive && darkTheme -> SonidoColors.AcidLime
+        isActive -> SonidoColors.HomeTeal
+        darkTheme -> Color.White
+        else -> SonidoColors.InkDark
+    }
+    val subColor = if (darkTheme) Color(0xFFB3BCC8) else SonidoColors.InkMuted
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isActive) activeBg else Color.Transparent)
+            .border(if (activeBorder != Color.Transparent) 0.8.dp else 0.dp, activeBorder, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CoverArt(
+            coverUrl = track.coverUrl,
+            coverDataUrl = track.coverDataUrl,
+            size = 48.dp,
+            cornerRadius = 10.dp
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = track.title,
+                    color = titleColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (track.cached) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Offline",
+                        tint = if (darkTheme) SonidoColors.AcidLime else SonidoColors.HomeTeal,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+            Text(
+                text = buildString {
+                    append(track.artist)
+                    if (track.album.isNotBlank() && track.album != track.artist) {
+                        append(" · ${track.album}")
+                    }
+                },
+                color = subColor,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (isActive && isSolid) {
+            Text(
+                text = "● Now Playing",
+                color = if (darkTheme) Color(0xFF1F2217) else Color.White,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (darkTheme) SonidoColors.SolidWarmPeach else Color(0xFF2E3323))
+                    .padding(horizontal = 9.dp, vertical = 4.dp)
+            )
+        }
+        IconButton(onClick = onMoreClick) {
+            if (!isSolid && darkTheme) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(if (isActive) Color(0xFFE53935) else Color(0x1EFFFFFF))
+                        .border(0.7.dp, Color(0x2CFFFFFF), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isActive) Icons.Rounded.PlayArrow else Icons.Rounded.MoreVert,
+                        contentDescription = "Track options",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Track options",
+                    tint = subColor
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TrackActionsSheet(
+    track: TrackInfo,
+    isLiked: Boolean,
+    onDismiss: () -> Unit,
+    onPlayNow: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onToggleLike: () -> Unit,
+    onDownload: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CoverArt(track.coverUrl, track.coverDataUrl, size = 52.dp, cornerRadius = 12.dp)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(track.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${track.artist} • ${track.source.uppercase()}",
+                        color = LocalSonidoSurfaces.current.inkMuted,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+            ListItem(
+                headlineContent = { Text("Play Now") },
+                leadingContent = { Icon(Icons.Rounded.PlayArrow, null) },
+                modifier = Modifier.clickable { onPlayNow(); onDismiss() }
+            )
+            ListItem(
+                headlineContent = { Text("Play Next") },
+                leadingContent = { Icon(Icons.Rounded.QueuePlayNext, null) },
+                modifier = Modifier.clickable { onPlayNext(); onDismiss() }
+            )
+            ListItem(
+                headlineContent = { Text("Add to Queue") },
+                leadingContent = { Icon(Icons.Rounded.AddToQueue, null) },
+                modifier = Modifier.clickable { onAddToQueue(); onDismiss() }
+            )
+            ListItem(
+                headlineContent = { Text(if (isLiked) "Remove from Liked" else "Save to Liked") },
+                leadingContent = {
+                    Icon(if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null)
+                },
+                modifier = Modifier.clickable { onToggleLike(); onDismiss() }
+            )
+            if (track.source != "local") {
+                ListItem(
+                    headlineContent = { Text(if (track.cached) "Saved Offline" else "Download for Offline") },
+                    leadingContent = { Icon(Icons.Rounded.Download, null) },
+                    modifier = Modifier.clickable {
+                        if (!track.cached) onDownload()
+                        onDismiss()
+                    }
+                )
+            }
+        }
+    }
+}
+
+fun formatDurationMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return "%d:%02d".format(mins, secs)
+}

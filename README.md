@@ -1,0 +1,58 @@
+# Sonido Mobile *(Beta)*
+
+> [!NOTE]
+> **Sonido Mobile is currently in active Beta.** Please **do not open pull requests (PRs) or issues** yet while core UI and Cinema Stage features are still being finished.
+
+The official Android mobile companion of **[Sonido](https://github.com/v01dSync/Sonido)**, built with **Kotlin (Jetpack Compose + Media3)** and a shared **Rust audio, DSP, streaming & lyrics core (`sonido-core`)** bridged via **UniFFI**.
+
+## Features
+
+- **Dual Adaptive UI Modes (Settings → UI Style)**
+  - **Liquid Glass *(Default)***: AMOLED obsidian canvas, translucent frosted glass floating mini-player + capsule navigation bar, specular rim borders, full-bleed edge-to-edge Now Playing artwork, harmonic wave scrubber, and blurred album-art Lyrics canvas.
+  - **Solid Expressive**: Opaque tonal Material surfaces with saturated cover-derived palettes, framed rounded-square album art, vertical-bar pill scrubber, tonal squircle transport buttons, and radial-lit Quick Access cards.
+  - **Dark & Light Themes**: Dark Mode enabled by default across all screens.
+- **Music Sources & Smart Offline Vault**
+  - **YouTube Music & Spotify**: Account sign-in/sync, search across sources, playlists, home & taste recommendations, and **Auto-Add (`∞`)** endless radio.
+  - **Progressive Streaming & Smart Cache**: Seamless audio playback with Media3 foreground service (`SonidoPlaybackService`), repeat-listen auto-caching thresholds (`1`–`5` plays), configurable storage caps (`500 MB`–`5 GB`), and local audio scanning (`FLAC`, `MP3`, `M4A`, `OGG`, `WAV`).
+- **64-bit Parametric AutoEQ & Graphic EQ**
+  - Built-in presets (`Flat`, `Harman`, `Warm`, `Vocal`, `V-Shape`), AutoEQ Parametric `.txt` profile import, 49-point Bezier frequency response curve graph, Bass Shelf, Tilt, and Auto-Preamp headroom protection.
+- **Synced Lyrics & Cinema Stage**
+  - Multi-provider lyrics resolution (`Auto`, `Apple TTML / BetterLyrics`, `LastWave`, `LyricsPlus`, `NetEase`, `LRCLIB`, `YouTube Music`), timing offset controls (`±0.25s`), tap-to-seek, pinned bottom playback scrubber, and **Romanize** mode (displays word-synced romanized lyrics on top with the original script small underneath).
+  - **Cinema Stage**: 4 full-screen visualizers (`Constellation`, `Editorial`, `Messages`, `Code IDE`).
+- **Swipe Gestures**: Swipe up from Now Playing to open the **Up Next** queue drawer; swipe down to dismiss.
+
+## Architecture
+
+```text
+Sonido-Mobile/
+├── sonido-core/                # Shared Rust library (audio, Symphonia, FFT, AutoEQ DSP, lyrics, sources, UniFFI)
+│   ├── src/
+│   ├── Cargo.toml
+│   └── build-android.ps1       # Local Windows script building arm64-v8a + x86_64 .so & Kotlin bindings
+├── android/                    # Kotlin + Jetpack Compose Android application
+│   └── app/src/main/java/com/sonido/mobile/
+│       ├── audio/              # Media3 MediaSessionService + AudioTrack PCM pump
+│       ├── auth/               # YTM & Spotify WebView / PKCE OAuth login
+│       ├── data/               # SonidoRepository, PlaybackOrder, CodeLyricsBuilder
+│       ├── platform/           # AndroidPlatformBridge (KeyStore AES-GCM), LocalMediaScanner
+│       └── ui/                 # Theme tokens, Liquid Glass / Solid Expressive screens & components
+```
+
+## Supported Android ABIs
+
+Every build bundles native libraries for both:
+- **`arm64-v8a`** — modern Android phones & tablets
+- **`x86_64`** — Desktop Android emulators
+
+## Local Build (Windows PowerShell)
+
+1. Install Rust (`aarch64-linux-android` & `x86_64-linux-android` targets), Android SDK + NDK, JDK 25 (or 17+), and Gradle `9.9.2`.
+2. Build Rust `.so` libraries and regenerate UniFFI Kotlin bindings:
+   ```powershell
+   .\sonido-core\build-android.ps1 -Release
+   ```
+3. Assemble the universal Android APK:
+   ```powershell
+   gradle -p android assembleDebug --no-daemon
+   ```
+   Output APK: `android/app/build/outputs/apk/debug/app-debug.apk`

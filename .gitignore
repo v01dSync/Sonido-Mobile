@@ -1,0 +1,29 @@
+# Rust & Cargo local NDK linker overrides
+sonido-core/target/
+sonido-core/bindings/
+.cargo/
+sonido-core/.cargo/
+**/*.rs.bk
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/build/
+android/*/build/
+android/app/src/main/jniLibs/
+android/app/src/main/java/uniffi/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+
+# IDE / OS / Logs
+.idea/
+.vscode/
+*.iml
+*.log
+.DS_Store
+Thumbs.db
