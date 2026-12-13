@@ -56,16 +56,16 @@ jobs:
         run: cargo test --manifest-path sonido-core/Cargo.toml
 
       - name: Build Rust native libraries (arm64-v8a & x86_64)
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        working-directory: sonido-core
         run: |
-          rm -f .cargo/config.toml sonido-core/.cargo/config.toml
+          rm -f ../.cargo/config.toml .cargo/config.toml
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           cargo ndk \
             -t arm64-v8a \
             -t x86_64 \
             -P 26 \
-            -o android/app/src/main/jniLibs \
-            build --release --manifest-path sonido-core/Cargo.toml
+            -o ../android/app/src/main/jniLibs \
+            build --release
 
       - name: Generate UniFFI Kotlin bindings
         run: |
@@ -99,19 +99,21 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk \
             dist/Sonido-Mobile-universal-debug.apk
 
-          RELEASE_UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_KEY_ALIAS" ]; then
-            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > release.keystore
-            "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
-              --ks release.keystore \
-              --ks-key-alias "$SIGNING_KEY_ALIAS" \
-              --ks-pass "env:SIGNING_STORE_PASSWORD" \
-              --key-pass "env:SIGNING_KEY_PASSWORD" \
-              --out dist/Sonido-Mobile-universal-release.apk \
-              "$RELEASE_UNSIGNED"
-            rm -f release.keystore
-          else
-            cp "$RELEASE_UNSIGNED" dist/Sonido-Mobile-universal-release-unsigned.apk
+          RELEASE_APK=$(find android/app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -n "$RELEASE_APK" ]; then
+            if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_KEY_ALIAS" ]; then
+              echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > release.keystore
+              "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+                --ks release.keystore \
+                --ks-key-alias "$SIGNING_KEY_ALIAS" \
+                --ks-pass "env:SIGNING_STORE_PASSWORD" \
+                --key-pass "env:SIGNING_KEY_PASSWORD" \
+                --out dist/Sonido-Mobile-universal-release.apk \
+                "$RELEASE_APK"
+              rm -f release.keystore
+            else
+              cp "$RELEASE_APK" dist/Sonido-Mobile-universal-release-unsigned.apk
+            fi
           fi
           ls -lh dist/
 
