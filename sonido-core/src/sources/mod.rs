@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod cache;
+pub mod dns;
 pub mod lyrics;
 pub mod puller;
 pub mod search;

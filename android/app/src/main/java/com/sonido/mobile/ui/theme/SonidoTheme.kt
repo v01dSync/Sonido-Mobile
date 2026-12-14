@@ -1,6 +1,7 @@
 package com.sonido.mobile.ui.theme
 
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -99,25 +100,25 @@ private val LightGlassTokens = SonidoSurfaceTokens(
 private val DarkGlassTokens = SonidoSurfaceTokens(
     isDark = true,
     isGlass = true,
-    canvas = Color(0xFF07090D),
-    surface = Color(0xB0161B24),
-    surfaceAlt = Color(0xB0202736),
-    border = Color(0x29FFFFFF),
-    ink = Color(0xFFF5F7FA),
-    inkMuted = Color(0xFF9EA9BC),
+    canvas = Color(0xFF04060A),
+    surface = Color(0xC2111621),
+    surfaceAlt = Color(0xB81B2232),
+    border = Color(0x36FFFFFF),
+    ink = Color(0xFFF6F8FC),
+    inkMuted = Color(0xFFA2ADC0),
     accent = SonidoColors.HomeTealBright,
-    pillBg = Color(0x99181E29),
+    pillBg = Color(0xA6141A25),
     pillSelectedBg = Color.White,
     pillSelectedInk = SonidoColors.InkDark,
-    eqCanvas = Color(0xFF0B0A08),
-    eqCard = Color(0xB51D1A14),
-    eqSurface = Color(0xB5232018),
-    eqBorder = Color(0x26FFFFFF),
-    eqGraphBg = Color(0xFF13110D),
-    eqGrid = Color(0xFF2B251B),
-    eqAccent = Color(0xFFD4AC4D),
-    eqTrack = Color(0xFF363022),
-    eqThumb = Color(0xFFF4D484)
+    eqCanvas = Color(0xFF06070B),
+    eqCard = Color(0xC2131720),
+    eqSurface = Color(0xCC1C222E),
+    eqBorder = Color(0x32FFFFFF),
+    eqGraphBg = Color(0xFF0C1018),
+    eqGrid = Color(0xFF202938),
+    eqAccent = Color(0xFFD9B252),
+    eqTrack = Color(0xFF2B3242),
+    eqThumb = Color(0xFFF6D98B)
 )
 
 private val LightSolidTokens = SonidoSurfaceTokens(
@@ -268,8 +269,9 @@ fun SonidoTheme(
         LocalSonidoSurfaces provides surfaces,
         LocalSonidoUiStyle provides uiStyle
     ) {
-        MaterialTheme(
+        MaterialExpressiveTheme(
             colorScheme = if (darkTheme) SonidoDarkScheme else SonidoLightScheme,
+            motionScheme = MotionScheme.expressive(),
             typography = SonidoTypography,
             content = content
         )

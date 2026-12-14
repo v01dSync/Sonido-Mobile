@@ -80,6 +80,9 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     private val _romanizeLyrics = MutableStateFlow(prefs.getBoolean(KEY_ROMANIZE, false))
     val romanizeLyrics: StateFlow<Boolean> = _romanizeLyrics.asStateFlow()
 
+    private val _guestHomePicks = MutableStateFlow<List<TrackInfo>>(emptyList())
+    val guestHomePicks: StateFlow<List<TrackInfo>> = _guestHomePicks.asStateFlow()
+
     private val _library = MutableStateFlow(core.getAccountsLibrary())
     val library: StateFlow<SyncedLibraryPayload> = _library.asStateFlow()
 
@@ -139,6 +142,26 @@ class SonidoRepository(context: Context) : SonidoEventListener {
                 runCatching { core.syncAccountsLibrary() }
                     .onFailure { Log.w(TAG, "Initial account sync failed: ${it.message}") }
             }
+        }
+        if (lib.homePicks.isEmpty() && lib.tastePicks.isEmpty()) {
+            loadGuestHomePicksAsync()
+        }
+    }
+
+    private fun loadGuestHomePicksAsync() {
+        scope.launch {
+            runCatching {
+                val primary = core.searchSongs("top global hits", "ytm")
+                val secondary = core.searchSongs("trending songs", "ytm")
+                (primary + secondary)
+                    .distinctBy { it.id }
+                    .filter { !it.coverUrl.isNullOrBlank() }
+                    .take(20)
+            }.onSuccess { picks ->
+                if (picks.isNotEmpty()) {
+                    _guestHomePicks.value = picks
+                }
+            }.onFailure { Log.w(TAG, "Guest feed hydration skipped: ${it.message}") }
         }
     }
 
@@ -395,7 +418,15 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     }
 
     suspend fun search(query: String, source: String = "all"): List<TrackInfo> {
-        return core.searchSongs(query, source)
+        android.util.Log.i("SonidoSearch", "Searching query='$query' source='$source'")
+        return runCatching { core.searchSongs(query, source) }
+            .onSuccess { list ->
+                android.util.Log.i("SonidoSearch", "Search returned ${list.size} results")
+            }
+            .onFailure { err ->
+                android.util.Log.e("SonidoSearch", "Search failed: ${err.message}", err)
+            }
+            .getOrThrow()
     }
 
     suspend fun loadPlaylistTracks(provider: String, playlistId: String): List<TrackInfo> {
@@ -455,6 +486,11 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     }
 
     fun refreshTasteAsync() {
+        val lib = _library.value
+        if (!lib.accounts.youtubeMusic.connected && !lib.accounts.spotify.connected) {
+            loadGuestHomePicksAsync()
+            return
+        }
         scope.launch {
             runCatching { core.refreshTasteRecommendations() }
                 .onSuccess { _library.value = it }

@@ -56,7 +56,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonido.mobile.data.UiStyle
+import com.sonido.mobile.ui.components.SonidoSurfaceCard
 import com.sonido.mobile.ui.theme.LocalSonidoSurfaces
+import com.sonido.mobile.ui.theme.LocalSonidoUiStyle
+import com.sonido.mobile.ui.theme.SonidoColors
 import com.sonido.mobile.ui.theme.SonidoSurfaceTokens
 import uniffi.sonido_core.AccountsSummary
 import uniffi.sonido_core.ResolverStatus
@@ -165,24 +168,33 @@ fun SettingsScreen(
 
         // Appearance -> UI Style Selector + Dark Mode Card
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(s.surface)
-                    .border(1.dp, s.border, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            SonidoSurfaceCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 22.dp,
+                tint = s.accent
             ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Palette,
-                        contentDescription = null,
-                        tint = s.accent
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(s.accent.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = null,
+                            tint = s.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Column {
                         Text(
                             text = "UI Style",
@@ -205,7 +217,7 @@ fun SettingsScreen(
                     UiStyleOptionCard(
                         modifier = Modifier.weight(1f),
                         title = "Liquid Glass",
-                        subtitle = "Frosted translucent glass, glowing waves & floating pills",
+                        subtitle = "Frosted specular glass, wave scrubber & floating dock",
                         selected = uiStyle == UiStyle.LIQUID_GLASS,
                         surfaces = s,
                         onClick = { onSelectUiStyle(UiStyle.LIQUID_GLASS) }
@@ -213,7 +225,7 @@ fun SettingsScreen(
                     UiStyleOptionCard(
                         modifier = Modifier.weight(1f),
                         title = "Solid Expressive",
-                        subtitle = "Matte tonal Material cards, framed art & squircle controls",
+                        subtitle = "Matte tonal Material cards & full-bleed cover player",
                         selected = uiStyle == UiStyle.SOLID_EXPRESSIVE,
                         surfaces = s,
                         onClick = { onSelectUiStyle(UiStyle.SOLID_EXPRESSIVE) }
@@ -261,6 +273,7 @@ fun SettingsScreen(
                         )
                     )
                 }
+                }
             }
         }
 
@@ -284,15 +297,15 @@ fun SettingsScreen(
 
         // Spotify Account Card + Link Import
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(s.surface)
-                    .border(1.dp, s.border, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            SonidoSurfaceCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 22.dp,
+                tint = Color(0xFF1DB954)
             ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 AccountCardContent(
                     title = "Spotify",
                     connected = accounts.spotify.connected,
@@ -330,6 +343,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Medium
                     )
                 }
+                }
             }
         }
 
@@ -337,15 +351,14 @@ fun SettingsScreen(
         item {
             val usedMb = resolverStatus.cacheBytes.toDouble() / (1024.0 * 1024.0)
             val limitMb = resolverStatus.cacheLimitBytes.toDouble() / (1024.0 * 1024.0)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(s.surface)
-                    .border(1.dp, s.border, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            SonidoSurfaceCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 22.dp
             ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -439,20 +452,20 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Clear Unpinned Audio Cache")
                 }
+                }
             }
         }
 
         // Local Media Card
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(s.surface)
-                    .border(1.dp, s.border, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            SonidoSurfaceCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 22.dp
             ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -500,6 +513,7 @@ fun SettingsScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Pick File", fontSize = 12.sp)
                     }
+                }
                 }
             }
         }
@@ -616,24 +630,23 @@ private fun AccountCard(
     onConnect: () -> Unit,
     onDisconnect: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(surfaces.surface)
-            .border(1.dp, surfaces.border, RoundedCornerShape(20.dp))
-            .padding(16.dp)
+    SonidoSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 22.dp,
+        tint = accentColor
     ) {
-        AccountCardContent(
-            title = title,
-            connected = connected,
-            displayName = displayName,
-            subtitle = subtitle,
-            accentColor = accentColor,
-            surfaces = surfaces,
-            onConnect = onConnect,
-            onDisconnect = onDisconnect
-        )
+        Column(modifier = Modifier.padding(16.dp)) {
+            AccountCardContent(
+                title = title,
+                connected = connected,
+                displayName = displayName,
+                subtitle = subtitle,
+                accentColor = accentColor,
+                surfaces = surfaces,
+                onConnect = onConnect,
+                onDisconnect = onDisconnect
+            )
+        }
     }
 }
 

@@ -28,6 +28,10 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
+import com.sonido.mobile.ResilientDns
 import com.sonido.mobile.SonidoApp
 import com.sonido.mobile.data.SonidoRepository
 import kotlinx.coroutines.CoroutineScope
@@ -39,8 +43,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import org.json.JSONObject
 import uniffi.sonido_core.DiscoveredSpotifyPlaylist
+import java.io.Closeable
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
+import java.util.concurrent.Executors
 
 enum class WebLoginProvider(val title: String, val startUrl: String) {
     YOUTUBE_MUSIC(
@@ -280,6 +294,8 @@ class WebLoginActivity : ComponentActivity() {
     private var lastAttemptedTokenOrCookie: String = ""
     private var isVerifying = false
     private var spotifyTokenSeenTicks = 0
+    private var dohProxy: LocalDohHttpProxy? = null
+    private var dohProxyActive = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -416,14 +432,22 @@ class WebLoginActivity : ComponentActivity() {
         root.addView(webContainer)
         setContentView(root)
 
-        if (provider == WebLoginProvider.SPOTIFY) {
-            statusText.text = "Initializing Spotify session..."
-            scope.launch {
-                withContext(Dispatchers.IO) { prewarmSpotifyCookies() }
-                webView.loadUrl(provider.startUrl)
-                startSessionPolling()
+        statusText.text = "Checking connection..."
+        scope.launch {
+            val probeHost = if (provider == WebLoginProvider.SPOTIFY) "accounts.spotify.com" else "accounts.google.com"
+            val sysDnsOk = withContext(Dispatchers.IO) {
+                runCatching { InetAddress.getAllByName(probeHost).isNotEmpty() }.getOrDefault(false)
             }
-        } else {
+            if (!sysDnsOk) {
+                statusText.text = "Enabling DoH DNS bridge for sign-in..."
+                enableDohProxyIfSupported()
+            }
+            if (provider == WebLoginProvider.SPOTIFY) {
+                statusText.text = "Initializing Spotify session..."
+                withContext(Dispatchers.IO) { prewarmSpotifyCookies() }
+            } else {
+                statusText.text = "Sign in below — session syncs automatically"
+            }
             webView.loadUrl(provider.startUrl)
             startSessionPolling()
         }
@@ -546,7 +570,19 @@ class WebLoginActivity : ComponentActivity() {
                     error: WebResourceError?
                 ) {
                     if (request?.isForMainFrame == true) {
-                        statusText.text = "Load error: ${error?.description}"
+                        val desc = error?.description?.toString().orEmpty()
+                        if ((error?.errorCode == ERROR_HOST_LOOKUP || desc.contains("ERR_NAME_NOT_RESOLVED", ignoreCase = true)) && !dohProxyActive) {
+                            statusText.text = "Switching to DoH DNS bridge & retrying..."
+                            scope.launch {
+                                if (enableDohProxyIfSupported()) {
+                                    view?.loadUrl(request.url?.toString() ?: provider.startUrl)
+                                } else {
+                                    statusText.text = "Load error: $desc"
+                                }
+                            }
+                        } else {
+                            statusText.text = "Load error: $desc"
+                        }
                     }
                 }
 
@@ -568,22 +604,51 @@ class WebLoginActivity : ComponentActivity() {
 
     private fun prewarmSpotifyCookies() {
         runCatching {
-            val conn = (java.net.URL("https://open.spotify.com/").openConnection() as java.net.HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("User-Agent", webViewUserAgentForPrewarm())
+            val req = Request.Builder()
+                .url("https://open.spotify.com/")
+                .header("User-Agent", webViewUserAgentForPrewarm())
+                .build()
+            SonidoApp.sharedHttpClient.newCall(req).execute().use { resp ->
+                resp.body?.bytes()
+                val cookies = resp.headers("Set-Cookie")
+                val cm = CookieManager.getInstance()
+                cookies.forEach { cookie ->
+                    cm.setCookie("https://open.spotify.com", cookie)
+                    cm.setCookie("https://accounts.spotify.com", cookie)
+                }
+                cm.flush()
             }
-            conn.inputStream.use { it.readBytes() }
-            val cookies = conn.headerFields["Set-Cookie"] ?: conn.headerFields["set-cookie"]
-            val cm = CookieManager.getInstance()
-            cookies?.forEach { cookie ->
-                cm.setCookie("https://open.spotify.com", cookie)
-                cm.setCookie("https://accounts.spotify.com", cookie)
-            }
-            cm.flush()
-            conn.disconnect()
         }
+    }
+
+    private suspend fun enableDohProxyIfSupported(): Boolean {
+        if (dohProxyActive) return true
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            Log.w("SonidoWebLogin", "WebView PROXY_OVERRIDE not supported on this device")
+            return false
+        }
+        val port = withContext(Dispatchers.IO) {
+            runCatching {
+                val proxy = dohProxy ?: LocalDohHttpProxy().also { dohProxy = it }
+                proxy.port
+            }.onFailure {
+                Log.e("SonidoWebLogin", "Failed to start local DoH proxy: ${it.message}", it)
+            }.getOrNull()
+        } ?: return false
+
+        val applied = kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
+            val config = ProxyConfig.Builder()
+                .addProxyRule("http://127.0.0.1:$port")
+                .build()
+            ProxyController.getInstance().setProxyOverride(
+                config,
+                { r -> r.run() },
+                { if (cont.isActive) cont.resumeWith(Result.success(true)) }
+            )
+        }
+        dohProxyActive = applied
+        Log.i("SonidoWebLogin", "DoH WebView proxy active on 127.0.0.1:$port")
+        return applied
     }
 
     private fun webViewUserAgentForPrewarm(): String =
@@ -897,8 +962,163 @@ class WebLoginActivity : ComponentActivity() {
     override fun onDestroy() {
         pollJob?.cancel()
         scope.cancel()
+        if (dohProxyActive && WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            runCatching {
+                ProxyController.getInstance().clearProxyOverride({ r -> r.run() }, {})
+            }
+        }
+        runCatching { dohProxy?.close() }
+        dohProxy = null
         runCatching { popupWebView?.destroy() }
         runCatching { webView.destroy() }
         super.onDestroy()
+    }
+}
+
+/**
+ * In-process loopback HTTP CONNECT proxy backed by ResilientDns (system DNS + DoH 1.1.1.1 / 8.8.8.8)
+ * so Chromium WebView keeps end-to-end TLS & native CookieManager even on emulators with broken DNS.
+ */
+private class LocalDohHttpProxy : Closeable {
+    private val server = ServerSocket(0, 64, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
+    private val workers = Executors.newCachedThreadPool()
+    @Volatile private var running = true
+
+    val port: Int get() = server.localPort
+
+    init {
+        Thread({
+            while (running && !server.isClosed) {
+                val client = runCatching { server.accept() }.getOrNull() ?: break
+                workers.execute { handleClient(client) }
+            }
+        }, "sonido-doh-proxy").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun handleClient(client: Socket) {
+        var upstream: Socket? = null
+        try {
+            client.soTimeout = 15_000
+            val clientIn = client.getInputStream()
+            val clientOut = client.getOutputStream()
+            val headerBlock = readHttpHeaderBlock(clientIn) ?: return
+            val lines = headerBlock.split("\r\n").filter { it.isNotEmpty() }
+            if (lines.isEmpty()) return
+            val parts = lines[0].split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase()
+            val target = parts[1]
+
+            if (method == "CONNECT") {
+                val colonIdx = target.lastIndexOf(':')
+                val host = if (colonIdx > 0) target.substring(0, colonIdx) else target
+                val destPort = if (colonIdx > 0) target.substring(colonIdx + 1).toIntOrNull() ?: 443 else 443
+                val addrs = ResilientDns.lookup(host)
+                val destSock = Socket().apply {
+                    soTimeout = 0
+                    connect(InetSocketAddress(addrs.first(), destPort), 8000)
+                }
+                upstream = destSock
+                client.soTimeout = 0
+                clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                clientOut.flush()
+                relayBidirectional(client, destSock, clientIn, clientOut, destSock.getInputStream(), destSock.getOutputStream())
+            } else {
+                val uri = runCatching { URI(target) }.getOrNull()
+                val host = uri?.host ?: lines.firstOrNull { it.startsWith("Host:", ignoreCase = true) }
+                    ?.substringAfter(":")?.trim()?.substringBefore(":") ?: return
+                val destPort = if ((uri?.port ?: -1) > 0) uri!!.port else 80
+                val path = (uri?.rawPath?.ifEmpty { "/" } ?: "/") + (uri?.rawQuery?.let { "?$it" } ?: "")
+                val addrs = ResilientDns.lookup(host)
+                val destSock = Socket().apply {
+                    connect(InetSocketAddress(addrs.first(), destPort), 8000)
+                }
+                upstream = destSock
+                client.soTimeout = 0
+                val destOut = destSock.getOutputStream()
+                val rebuilt = StringBuilder().apply {
+                    append("$method $path HTTP/1.1\r\n")
+                    lines.drop(1).forEach { hdr ->
+                        if (!hdr.startsWith("Proxy-Connection:", ignoreCase = true)) {
+                            append(hdr).append("\r\n")
+                        }
+                    }
+                    append("\r\n")
+                }.toString()
+                destOut.write(rebuilt.toByteArray(Charsets.ISO_8859_1))
+                destOut.flush()
+                relayBidirectional(client, destSock, clientIn, clientOut, destSock.getInputStream(), destOut)
+            }
+        } catch (t: Throwable) {
+            Log.w("SonidoDohProxy", "Tunnel error: ${t.message}")
+            runCatching {
+                client.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\n\r\n".toByteArray(Charsets.US_ASCII))
+            }
+        } finally {
+            runCatching { upstream?.close() }
+            runCatching { client.close() }
+        }
+    }
+
+    private fun readHttpHeaderBlock(input: InputStream): String? {
+        val bytes = ArrayList<Byte>(512)
+        var state = 0
+        while (bytes.size < 32768) {
+            val b = input.read()
+            if (b == -1) return null
+            bytes.add(b.toByte())
+            state = when {
+                b == '\r'.code && (state == 0 || state == 2) -> state + 1
+                b == '\n'.code && (state == 1 || state == 3) -> state + 1
+                b == '\r'.code -> 1
+                else -> 0
+            }
+            if (state == 4) break
+        }
+        return String(bytes.toByteArray(), Charsets.ISO_8859_1)
+    }
+
+    private fun relayBidirectional(
+        sockA: Socket,
+        sockB: Socket,
+        inA: InputStream,
+        outA: OutputStream,
+        inB: InputStream,
+        outB: OutputStream
+    ) {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        workers.execute {
+            try {
+                copyStream(inA, outB)
+            } finally {
+                runCatching { sockB.shutdownOutput() }
+                latch.countDown()
+            }
+        }
+        try {
+            copyStream(inB, outA)
+        } finally {
+            runCatching { sockA.shutdownOutput() }
+        }
+        runCatching { latch.await(2, java.util.concurrent.TimeUnit.SECONDS) }
+    }
+
+    private fun copyStream(src: InputStream, dst: OutputStream) {
+        val buf = ByteArray(16 * 1024)
+        while (running) {
+            val n = runCatching { src.read(buf) }.getOrDefault(-1)
+            if (n <= 0) break
+            dst.write(buf, 0, n)
+            dst.flush()
+        }
+    }
+
+    override fun close() {
+        running = false
+        runCatching { server.close() }
+        runCatching { workers.shutdownNow() }
     }
 }

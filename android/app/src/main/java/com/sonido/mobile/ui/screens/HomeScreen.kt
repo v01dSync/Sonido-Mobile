@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,10 +21,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -42,31 +46,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.sonido.mobile.data.UiStyle
 import com.sonido.mobile.ui.components.CoverArt
+import com.sonido.mobile.ui.components.EqualizerBarsIndicator
+import com.sonido.mobile.ui.components.SonidoBrandMark
+import com.sonido.mobile.ui.components.SonidoCircleButton
+import com.sonido.mobile.ui.components.SonidoSectionHeader
+import com.sonido.mobile.ui.components.SonidoSurfaceCard
 import com.sonido.mobile.ui.components.TrackRow
 import com.sonido.mobile.ui.theme.LocalSonidoSurfaces
 import com.sonido.mobile.ui.theme.LocalSonidoUiStyle
 import com.sonido.mobile.ui.theme.SonidoColors
+import com.sonido.mobile.ui.theme.SquircleShape
+import com.sonido.mobile.ui.theme.sonidoBubbleHighlight
+import com.sonido.mobile.ui.theme.toComposeColor
+import uniffi.sonido_core.ColorPalette
 import uniffi.sonido_core.PlaylistSummary
 import uniffi.sonido_core.SyncedLibraryPayload
 import uniffi.sonido_core.TrackInfo
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 private enum class HomeFilter(val label: String) {
     ALL("All"),
@@ -78,7 +88,12 @@ private enum class HomeFilter(val label: String) {
 @Composable
 fun HomeScreen(
     library: SyncedLibraryPayload,
+    guestPicks: List<TrackInfo> = emptyList(),
     activeTrackId: String?,
+    currentTrack: TrackInfo?,
+    isPlaying: Boolean,
+    queueSize: Int,
+    palette: ColorPalette,
     downloadedCount: Int,
     likedCount: Int,
     localCount: Int,
@@ -87,6 +102,8 @@ fun HomeScreen(
     onOpenDownloads: () -> Unit,
     onOpenLiked: () -> Unit,
     onOpenLocal: () -> Unit,
+    onOpenQueueTab: () -> Unit,
+    onOpenNowPlaying: () -> Unit,
     onOpenAccounts: () -> Unit,
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onPlayFromList: (List<TrackInfo>, Int) -> Unit,
@@ -100,10 +117,11 @@ fun HomeScreen(
     val dark = s.isDark
 
     val homeBg = when {
-        !isSolid && dark -> Color(0xFF000000)
-        isSolid && dark -> Color(0xFF14110D)
+        !isSolid && dark -> Color(0xFF04060A)
+        isSolid && dark -> Color(0xFF12130F)
         else -> s.canvas
     }
+    val topGlowAccent = palette.primary.toComposeColor()
 
     val greeting = remember {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -113,701 +131,981 @@ fun HomeScreen(
             else -> "Good evening"
         }
     }
-    val dateLabel = remember {
-        SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date()).uppercase(Locale.getDefault())
-    }
 
-    val allPicks = remember(library, selectedFilter) {
+    val allPicks = remember(library, guestPicks, selectedFilter) {
+        val baseFeed = (library.tastePicks.ifEmpty { library.homePicks }).ifEmpty { guestPicks }
+        val pool = (library.tastePicks + library.homePicks + guestPicks).distinctBy { it.id }
         when (selectedFilter) {
-            HomeFilter.ALL -> library.tastePicks.ifEmpty { library.homePicks }
-            HomeFilter.YTM -> (library.tastePicks + library.homePicks).filter {
+            HomeFilter.ALL -> baseFeed
+            HomeFilter.YTM -> pool.filter {
                 it.source == "ytm" || it.source == "youtube"
-            }.distinctBy { it.id }
-            HomeFilter.SPOTIFY -> (library.tastePicks + library.homePicks).filter {
+            }
+            HomeFilter.SPOTIFY -> pool.filter {
                 it.source == "spotify"
-            }.distinctBy { it.id }
-            HomeFilter.TASTE -> library.tastePicks.ifEmpty { library.homePicks }
+            }
+            HomeFilter.TASTE -> baseFeed
         }
     }
 
-    val heroCover = allPicks.firstOrNull()?.coverUrl
-        ?: library.playlists.firstOrNull()?.coverUrl
+    val showcasePicks = remember(library, allPicks, guestPicks) {
+        val merged = (library.homePicks + allPicks + guestPicks).distinctBy { it.id }
+        merged.take(10)
+    }
 
-    LazyColumn(
+    val spotlightTrack = remember(allPicks) {
+        allPicks.firstOrNull { it.artist.isNotBlank() && !it.coverUrl.isNullOrBlank() }
+    }
+
+    val artistPicks = remember(allPicks, library.homePicks) {
+        (allPicks + library.homePicks)
+            .filter { it.artist.isNotBlank() }
+            .distinctBy { it.artist.trim().lowercase() }
+            .take(10)
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(homeBg),
-        contentPadding = PaddingValues(bottom = 175.dp)
+            .background(homeBg)
     ) {
-        // Header: Video-style bold glass vs Image 5 matte top bar
-        item {
-            Row(
+        // Subtle ambient top aura wash in Liquid Glass
+        if (!isSolid && dark) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Home",
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    color = s.ink,
-                    modifier = Modifier.weight(1f)
-                )
-                if (!isSolid) {
-                    HeaderIconCircle(
-                        icon = Icons.Rounded.Download,
-                        contentDescription = "Downloads",
-                        dark = dark,
-                        isSolid = false,
-                        tint = s.ink,
-                        onClick = onOpenDownloads
+                    .height(280.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                topGlowAccent.copy(alpha = 0.18f),
+                                Color(0xFF080D16).copy(alpha = 0.25f),
+                                Color.Transparent
+                            )
+                        )
                     )
-                }
-                HeaderIconCircle(
-                    icon = Icons.Rounded.Search,
-                    contentDescription = "Search",
-                    dark = dark,
-                    isSolid = isSolid,
-                    tint = s.ink,
-                    onClick = onOpenSearch
-                )
-                val avatar = library.accounts.youtubeMusic.avatarUrl
-                    ?: library.accounts.spotify.avatarUrl
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(if (isSolid && dark) Color(0xFF2B241C) else s.surfaceAlt)
-                        .border(
-                            width = if (!isSolid && dark) 0.8.dp else 0.dp,
-                            color = Color(0x38FFFFFF),
-                            shape = CircleShape
-                        )
-                        .clickable(onClick = onOpenAccounts),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!avatar.isNullOrBlank()) {
-                        AsyncImage(
-                            model = avatar,
-                            contentDescription = "Accounts",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.AccountCircle,
-                            contentDescription = "Accounts",
-                            tint = s.ink,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-            }
+            )
         }
 
-        // Filter Pills: Unified warm tonal strip in Solid Expressive (Image 5) OR Floating Glass Capsules in Liquid Glass
-        item {
-            if (isSolid) {
-                LazyRow(
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 185.dp)
+        ) {
+            // Custom Sonido Header
+            item {
+                Row(
                     modifier = Modifier
-                        .padding(horizontal = 18.dp)
-                        .clip(CircleShape)
-                        .background(if (dark) Color(0xFF211C16) else Color(0xFFE7E2D6))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(HomeFilter.entries) { filter ->
-                        val selected = filter == selectedFilter
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        selected && dark -> Color(0xFF42362A)
-                                        selected -> Color.White
-                                        else -> Color.Transparent
-                                    }
-                                )
-                                .clickable { selectedFilter = filter }
-                                .padding(horizontal = 15.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = filter.label,
-                                color = if (selected) s.ink else s.inkMuted,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                    SonidoBrandMark(size = 34.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sonido",
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = (-0.5).sp,
+                            color = s.ink
+                        )
+                    }
+
+                    SonidoCircleButton(
+                        icon = Icons.Rounded.Search,
+                        contentDescription = "Search",
+                        size = 38.dp,
+                        iconSize = 19.dp,
+                        onClick = onOpenSearch
+                    )
+
+                    val avatar = library.accounts.youtubeMusic.avatarUrl
+                        ?: library.accounts.spotify.avatarUrl
+                    val anyConnected = library.accounts.youtubeMusic.connected || library.accounts.spotify.connected
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (isSolid && dark) Color(0xFF282B20) else s.surfaceAlt)
+                            .border(
+                                width = if (anyConnected) 1.5.dp else if (!isSolid && dark) 0.9.dp else 0.dp,
+                                brush = if (anyConnected) {
+                                    Brush.linearGradient(
+                                        listOf(SonidoColors.AcidLime, Color(0xFF38BDF8))
+                                    )
+                                } else {
+                                    Brush.linearGradient(listOf(Color(0x38FFFFFF), Color(0x18FFFFFF)))
+                                },
+                                shape = CircleShape
+                            )
+                            .clickable(onClick = onOpenAccounts),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!avatar.isNullOrBlank()) {
+                            AsyncImage(
+                                model = avatar,
+                                contentDescription = "Accounts",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = "Accounts",
+                                tint = s.ink,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                     }
                 }
-            } else {
+            }
+
+            // Compact Quick-Access Vault Strip + Optional Filter Strip
+            item {
+                Spacer(modifier = Modifier.height(6.dp))
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item {
+                        QuickVaultChip(
+                            label = "Liked · $likedCount",
+                            icon = Icons.Rounded.Favorite,
+                            tint = if (isSolid && dark) SonidoColors.SolidWarmPeach else Color(0xFFFF5C8A),
+                            onClick = onOpenLiked
+                        )
+                    }
+                    item {
+                        QuickVaultChip(
+                            label = "Offline · $downloadedCount",
+                            icon = Icons.Rounded.Download,
+                            tint = if (isSolid && dark) SonidoColors.SolidOliveLime else Color(0xFF4ADE80),
+                            onClick = onOpenDownloads
+                        )
+                    }
+                    item {
+                        QuickVaultChip(
+                            label = "Local · $localCount",
+                            icon = Icons.Rounded.Folder,
+                            tint = if (isSolid && dark) Color(0xFFE3C07A) else Color(0xFFFBBF24),
+                            onClick = onOpenLocal
+                        )
+                    }
                     items(HomeFilter.entries) { filter ->
                         val selected = filter == selectedFilter
                         Box(
                             modifier = Modifier
+                                .height(36.dp)
                                 .clip(CircleShape)
                                 .background(
                                     when {
-                                        selected && dark -> Color(0x32FFFFFF)
+                                        selected && dark -> Color(0x36FFFFFF)
                                         selected -> SonidoColors.InkDark
                                         dark -> Color(0x16FFFFFF)
                                         else -> Color.White
                                     }
                                 )
                                 .border(
-                                    width = 0.9.dp,
+                                    width = 0.85.dp,
                                     color = when {
-                                        selected && dark -> Color(0x66FFFFFF)
-                                        dark -> Color(0x28FFFFFF)
-                                        else -> Color(0x18000000)
+                                        selected && dark -> Color(0x64FFFFFF)
+                                        dark -> Color(0x22FFFFFF)
+                                        else -> Color(0x1A000000)
                                     },
                                     shape = CircleShape
                                 )
                                 .clickable { selectedFilter = filter }
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = filter.label,
                                 color = if (selected && !dark) Color.White else s.ink,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
                         }
                     }
                 }
-            }
-        }
-
-        // Greeting + Date
-        item {
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-                Text(
-                    text = greeting,
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Black,
-                    color = s.ink
-                )
-                Text(
-                    text = dateLabel,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                    color = s.inkMuted
-                )
                 statusMessage?.let { msg ->
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = msg,
                         fontSize = 12.sp,
                         color = s.accent,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                     )
                 }
             }
-        }
 
-        // Hero Radio / Taste Mix Card (Video Glass vs Screenshot 5 Infinite Radio)
-        item {
-            val heroGradient = when {
-                isSolid && dark -> listOf(Color(0xFF33291F), Color(0xFF231D16), Color(0xFF1A1612))
-                isSolid -> listOf(Color(0xFFEAE3D5), Color(0xFFE0D7C5), Color(0xFFD5CCB8))
-                dark -> listOf(Color(0xFF161D28), Color(0xFF1E2836), Color(0xFF10151D))
-                else -> listOf(Color(0xFFD5E1E8), Color(0xFFE7EAEE), Color(0xFFC9D8E2))
-            }
-            val heroOverlay = when {
-                isSolid && dark -> listOf(Color(0x9E211A13), Color(0x741E1812), Color(0x4C18140F))
-                isSolid -> listOf(Color(0xB8FAF7F0), Color(0x70EDE8DC), Color(0x30E4DDD0))
-                dark -> listOf(Color(0xBA090D12), Color(0x70101620), Color(0x38152030))
-                else -> listOf(Color(0xC9FFFFFF), Color(0x66F2F5F8), Color(0x33D9E3EA))
-            }
-            val playCtaBg = when {
-                isSolid && dark -> SonidoColors.SolidWarmPeach
-                isSolid -> Color(0xFF2E3323)
-                dark -> Color(0xFFE53935)
-                else -> SonidoColors.HomeTeal
-            }
-            val playCtaInk = when {
-                isSolid && dark -> Color(0xFF1E1710)
-                else -> Color.White
-            }
-            val madeForYouTint = when {
-                isSolid && dark -> SonidoColors.SolidWarmPeach
-                isSolid -> Color(0xFF475628)
-                dark -> Color.White
-                else -> SonidoColors.HomeTeal
-            }
-            Box(
-                modifier = Modifier
-                    .padding(horizontal = 20.dp)
-                    .fillMaxWidth()
-                    .height(176.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Brush.linearGradient(heroGradient))
-                    .border(
-                        width = if (!isSolid) 1.dp else 0.dp,
-                        color = if (dark) Color(0x36FFFFFF) else Color(0x22000000),
-                        shape = RoundedCornerShape(24.dp)
+            // HERO SECTION 1: Music-First 2x2 Quick Picks Art Grid (Video 00:32)
+            if (allPicks.isNotEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(18.dp))
+                    SonidoSectionHeader(
+                        title = "Quick picks",
+                        subtitle = "$greeting · Curated for you",
+                        actionLabel = "Play all",
+                        actionIcon = Icons.Rounded.PlayArrow,
+                        onActionClick = { onPlayFromList(allPicks, 0) },
+                        modifier = Modifier.padding(horizontal = 20.dp)
                     )
-                    .clickable {
-                        if (allPicks.isNotEmpty()) {
-                            onPlayFromList(allPicks, 0)
-                        } else {
-                            onOpenSearch()
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    val gridPicks = allPicks.take(4)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        gridPicks.chunked(2).forEachIndexed { rowIdx, rowTracks ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                rowTracks.forEachIndexed { colIdx, track ->
+                                    val globalIdx = rowIdx * 2 + colIdx
+                                    val tileShape = SquircleShape(22.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(1.0f)
+                                            .then(
+                                                if (!isSolid) {
+                                                    Modifier.shadow(16.dp, tileShape, ambientColor = Color(0x55000000))
+                                                } else Modifier
+                                            )
+                                            .clip(tileShape)
+                                            .then(
+                                                if (!isSolid) {
+                                                    Modifier.sonidoBubbleHighlight(isDark = dark, cornerRadius = 22.dp)
+                                                } else {
+                                                    Modifier.border(1.dp, s.border, tileShape)
+                                                }
+                                            )
+                                            .clickable { onPlayFromList(allPicks, globalIdx) }
+                                    ) {
+                                        CoverArt(
+                                            coverUrl = track.coverUrl,
+                                            coverDataUrl = track.coverDataUrl,
+                                            size = 240.dp,
+                                            cornerRadius = 0.dp,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        // Rich feathered gradient at bottom so text inside art is crystal-crisp
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .fillMaxHeight(0.58f)
+                                                .align(Alignment.BottomCenter)
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(Color.Transparent, Color(0xE205070B))
+                                                    )
+                                                )
+                                        )
+                                        // Top-right subtle source dot
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(9.dp)
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0x90070A10))
+                                                .border(0.75.dp, Color(0x50FFFFFF), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(12.dp)
+                                        ) {
+                                            Text(
+                                                text = track.title,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = track.artist,
+                                                color = Color.White.copy(alpha = 0.78f),
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (rowTracks.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
-            ) {
-                if (!heroCover.isNullOrBlank()) {
-                    AsyncImage(
-                        model = heroCover,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .blur(18.dp)
-                            .alpha(if (dark) 0.48f else 0.45f),
-                        contentScale = ContentScale.Crop
-                    )
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Brush.horizontalGradient(heroOverlay))
-                        .padding(18.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            }
+
+            // HERO SECTION 2: Featured Discovery Carousel ("Discover New..." style, Video 00:34)
+            if (showcasePicks.size > 4 || allPicks.isEmpty()) {
+                val discoveryList = if (showcasePicks.size > 4) showcasePicks.drop(4) else showcasePicks
+                if (discoveryList.isNotEmpty()) {
+                    item {
+                        Spacer(modifier = Modifier.height(24.dp))
+                        SonidoSectionHeader(
+                            title = "Discover new",
+                            subtitle = "Handpicked sounds across YTM & Spotify",
+                            actionLabel = "See all",
+                            onActionClick = { onPlayFromList(discoveryList, 0) },
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            items(discoveryList.size) { idx ->
+                                val track = discoveryList[idx]
+                                val cardShape = SquircleShape(24.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(258.dp, 152.dp)
+                                        .clip(cardShape)
+                                        .then(
+                                            if (!isSolid) {
+                                                Modifier.sonidoBubbleHighlight(isDark = dark, cornerRadius = 24.dp)
+                                            } else {
+                                                Modifier.border(1.dp, s.border, cardShape)
+                                            }
+                                        )
+                                        .clickable { onPlayFromList(discoveryList, idx) }
+                                ) {
+                                    CoverArt(
+                                        coverUrl = track.coverUrl,
+                                        coverDataUrl = track.coverDataUrl,
+                                        size = 280.dp,
+                                        cornerRadius = 0.dp,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(
+                                                        Color(0xE007090E),
+                                                        Color(0x9007090E),
+                                                        Color(0x2807090E)
+                                                    )
+                                                )
+                                            )
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = if (track.source == "spotify") "SPOTIFY · PICK" else "DISCOVER",
+                                            color = Color.White,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Black,
+                                            letterSpacing = 0.8.sp,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color(0x8A0A0D14))
+                                                .border(0.75.dp, Color(0x45FFFFFF), CircleShape)
+                                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.Bottom,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = track.title,
+                                                    color = Color.White,
+                                                    fontSize = 17.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = track.artist,
+                                                    color = Color.White.copy(alpha = 0.78f),
+                                                    fontSize = 12.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isSolid) SonidoColors.SolidWarmPeach else topGlowAccent),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = "Play",
+                                                    tint = if (isSolid) Color(0xFF14161A) else Color.White,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // HERO SECTION 3: Circular "Artists for you" Row (Video 00:38)
+            if (artistPicks.isNotEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(24.dp))
+                    SonidoSectionHeader(
+                        title = "Artists for you",
+                        subtitle = "Worth another listen",
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(artistPicks.size) { idx ->
+                            val item = artistPicks[idx]
+                            Column(
+                                modifier = Modifier
+                                    .width(96.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        val playIdx = allPicks.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                        onPlayFromList(allPicks.ifEmpty { artistPicks }, playIdx)
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                CoverArt(
+                                    coverUrl = item.coverUrl,
+                                    coverDataUrl = item.coverDataUrl,
+                                    size = 92.dp,
+                                    cornerRadius = 46.dp,
+                                    modifier = Modifier.border(
+                                        width = if (!isSolid) 1.dp else 1.5.dp,
+                                        color = if (!isSolid) Color.White.copy(alpha = 0.28f) else s.border,
+                                        shape = CircleShape
+                                    )
+                                )
+                                Text(
+                                    text = item.artist,
+                                    color = s.ink,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fallback Radio Card only when user has zero picks yet
+            if (allPicks.isEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .fillMaxWidth()
+                            .height(176.dp)
+                            .clip(SquircleShape(26.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    if (dark) listOf(Color(0xFF141B29), Color(0xFF0D1119))
+                                    else listOf(Color(0xFFE6ECF2), Color(0xFFD6E0EA))
+                                )
+                            )
+                            .border(1.dp, s.border, SquircleShape(26.dp))
+                            .clickable(onClick = onOpenSearch)
+                            .padding(18.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "INFINITE WAVE · START",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = s.accent,
+                                    letterSpacing = 0.8.sp
+                                )
+                                IconButton(
+                                    onClick = onRefreshTaste,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, "Refresh", tint = s.ink, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Your Sonic Radio", fontSize = 23.sp, fontWeight = FontWeight.Black, color = s.ink)
+                                Text("Search music or sign in via Settings to populate your feed", fontSize = 12.5.sp, color = s.inkMuted)
+                            }
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(if (dark) Color(0x33FFFFFF) else Color(0x99FFFFFF))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    .background(if (dark) Color.White else SonidoColors.HomeTeal)
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = madeForYouTint,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "MADE FOR YOU",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = madeForYouTint
-                                )
-                            }
-                            IconButton(
-                                onClick = onRefreshTaste,
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(if (dark) Color(0x28FFFFFF) else Color(0x88FFFFFF))
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "Refresh taste",
-                                    tint = s.ink,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Icon(Icons.Rounded.Search, null, tint = if (dark) SonidoColors.InkDark else Color.White, modifier = Modifier.size(16.dp))
+                                Text("Discover Music", color = if (dark) SonidoColors.InkDark else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
+                    }
+                }
+            }
 
-                        Column {
-                            Text(
-                                text = "Infinite Radio",
-                                fontSize = 23.sp,
-                                fontWeight = FontWeight.Black,
-                                color = s.ink
-                            )
-                            Text(
-                                text = if (allPicks.isNotEmpty()) {
-                                    "An endless station shaped by your listening"
-                                } else {
-                                    "Connect an account or search to start your mix"
-                                },
-                                fontSize = 12.5.sp,
-                                color = if (dark) Color(0xFFD6CEC2) else Color(0xFF475569),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
+            // Active Session / Preview Queue Banner
+            if (currentTrack != null || queueSize > 0) {
+                item {
+                    Spacer(modifier = Modifier.height(22.dp))
+                    SonidoSectionHeader(
+                        title = "Active session",
+                        subtitle = if (queueSize > 1) "$queueSize tracks queued" else "Currently loaded in player",
+                        onActionClick = onOpenQueueTab,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SonidoSurfaceCard(
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .fillMaxWidth(),
+                        cornerRadius = 22.dp,
+                        tint = topGlowAccent,
+                        onClick = onOpenQueueTab
+                    ) {
                         Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(playCtaBg)
-                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                                .fillMaxWidth()
+                                .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = playCtaInk,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Text(
-                                text = "Play",
-                                color = playCtaInk,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Quick access squircles
-        item {
-            Spacer(modifier = Modifier.height(22.dp))
-            Text(
-                text = "Quick access",
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Black,
-                color = s.ink,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-            )
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item {
-                    QuickAccessCard(
-                        title = "Liked Songs",
-                        subtitle = "$likedCount tracks",
-                        frameColor = if (isSolid && dark) Color(0xFF3E2D20) else Color.Transparent,
-                        tileCenter = if (isSolid && dark) Color(0xFFE0BEA0) else Color(0xFF28556E),
-                        tileEdge = if (isSolid && dark) Color(0xFF7D6048) else Color(0xFF152A38),
-                        darkTheme = dark,
-                        isSolid = isSolid,
-                        icon = Icons.Rounded.Favorite,
-                        onClick = onOpenLiked
-                    )
-                }
-                item {
-                    QuickAccessCard(
-                        title = "Discover",
-                        subtitle = "YTM & Spotify",
-                        frameColor = if (isSolid && dark) Color(0xFF2B341E) else Color.Transparent,
-                        tileCenter = if (isSolid && dark) Color(0xFFB4C886) else Color(0xFF6B4EA8),
-                        tileEdge = if (isSolid && dark) Color(0xFF4B5C31) else Color(0xFF2C1E4B),
-                        darkTheme = dark,
-                        isSolid = isSolid,
-                        icon = Icons.Rounded.Explore,
-                        onClick = onOpenSearch
-                    )
-                }
-                item {
-                    QuickAccessCard(
-                        title = "Downloads",
-                        subtitle = "$downloadedCount offline",
-                        frameColor = if (isSolid && dark) Color(0xFF1F332A) else Color.Transparent,
-                        tileCenter = if (isSolid && dark) Color(0xFF8CC4A7) else Color(0xFF1D7A5E),
-                        tileEdge = if (isSolid && dark) Color(0xFF325244) else Color(0xFF0E392C),
-                        darkTheme = dark,
-                        isSolid = isSolid,
-                        icon = Icons.Rounded.Download,
-                        onClick = onOpenDownloads
-                    )
-                }
-                item {
-                    QuickAccessCard(
-                        title = "Local Audio",
-                        subtitle = "$localCount files",
-                        frameColor = if (isSolid && dark) Color(0xFF3A2D1B) else Color.Transparent,
-                        tileCenter = if (isSolid && dark) Color(0xFFD5B178) else Color(0xFFA67834),
-                        tileEdge = if (isSolid && dark) Color(0xFF69502C) else Color(0xFF483111),
-                        darkTheme = dark,
-                        isSolid = isSolid,
-                        icon = Icons.Rounded.Folder,
-                        onClick = onOpenLocal
-                    )
-                }
-            }
-        }
-
-        // Jump back in playlists
-        if (library.playlists.isNotEmpty()) {
-            item {
-                Spacer(modifier = Modifier.height(22.dp))
-                Text(
-                    text = "Jump back in",
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Black,
-                    color = s.ink,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(library.playlists, key = { "${it.provider}_${it.id}" }) { playlist ->
-                        Column(
-                            modifier = Modifier
-                                .width(142.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .clickable { onOpenPlaylist(playlist) }
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             CoverArt(
-                                coverUrl = playlist.coverUrl,
-                                coverDataUrl = null,
-                                size = 142.dp,
-                                cornerRadius = 18.dp
+                                coverUrl = currentTrack?.coverUrl,
+                                coverDataUrl = currentTrack?.coverDataUrl,
+                                size = 54.dp,
+                                cornerRadius = 14.dp
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = playlist.title,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = s.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = currentTrack?.title ?: "Up Next Queue",
+                                    color = s.ink,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = currentTrack?.artist?.let { "$it · $queueSize in queue" } ?: "$queueSize tracks ready",
+                                    color = s.inkMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (dark) Color(0x26FFFFFF) else s.surfaceAlt)
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = s.ink, modifier = Modifier.size(15.dp))
+                                    Text("Queue", color = s.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Playlists ("Jump back in")
+            if (library.playlists.isNotEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(24.dp))
+                    SonidoSectionHeader(
+                        title = "Jump back in",
+                        subtitle = "${library.playlists.size} synced playlists",
+                        onActionClick = onOpenLiked,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(library.playlists, key = { "${it.provider}_${it.id}" }) { playlist ->
+                            Column(
+                                modifier = Modifier
+                                    .width(146.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable { onOpenPlaylist(playlist) }
+                            ) {
+                                Box(modifier = Modifier.size(146.dp)) {
+                                    CoverArt(
+                                        coverUrl = playlist.coverUrl,
+                                        coverDataUrl = null,
+                                        size = 146.dp,
+                                        cornerRadius = 20.dp,
+                                        modifier = Modifier.border(
+                                            width = if (!isSolid) 0.85.dp else 0.dp,
+                                            color = Color.White.copy(alpha = if (dark) 0.24f else 0.7f),
+                                            shape = RoundedCornerShape(20.dp)
+                                        )
+                                    )
+                                    // Top-left provider pill
+                                    Text(
+                                        text = if (playlist.provider == "spotify") "SPOTIFY" else "YTM",
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 0.6.sp,
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x9A080A0E))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                    // Bottom-right play orb
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(8.dp)
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xAA0A0D14))
+                                            .border(0.75.dp, Color(0x55FFFFFF), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = playlist.title,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = s.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (playlist.trackCount > 0u) "${playlist.trackCount} tracks"
+                                    else if (playlist.provider == "spotify") "Spotify" else "YouTube Music",
+                                    fontSize = 11.5.sp,
+                                    color = s.inkMuted,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Curated Showcase Art Cards
+            if (showcasePicks.size >= 2) {
+                item {
+                    Spacer(modifier = Modifier.height(24.dp))
+                    SonidoSectionHeader(
+                        title = "Fresh picks",
+                        subtitle = "Handpicked tracks matched to your taste",
+                        actionLabel = "Play",
+                        actionIcon = Icons.Rounded.PlayArrow,
+                        onActionClick = { onPlayFromList(showcasePicks, 0) },
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(showcasePicks.size) { idx ->
+                            val track = showcasePicks[idx]
+                            Box(
+                                modifier = Modifier
+                                    .size(164.dp, 184.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .border(
+                                        width = if (!isSolid) 0.9.dp else 1.dp,
+                                        color = if (!isSolid) Color.White.copy(alpha = if (dark) 0.25f else 0.7f) else s.border,
+                                        shape = RoundedCornerShape(22.dp)
+                                    )
+                                    .clickable { onPlayFromList(showcasePicks, idx) }
+                            ) {
+                                CoverArt(
+                                    coverUrl = track.coverUrl,
+                                    coverDataUrl = track.coverDataUrl,
+                                    size = 184.dp,
+                                    cornerRadius = 0.dp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .fillMaxHeight(0.56f)
+                                        .align(Alignment.BottomCenter)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, Color(0xD805070B))
+                                            )
+                                        )
+                                )
+                                Text(
+                                    text = if (track.source == "spotify") "SPOTIFY" else "DISCOVER",
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.6.sp,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0x9E070A0E))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = track.title,
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.artist,
+                                        color = Color.White.copy(alpha = 0.76f),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Dynamic Artist Spotlight Bento Card
+            spotlightTrack?.let { artistPick ->
+                item {
+                    Spacer(modifier = Modifier.height(24.dp))
+                    SonidoSurfaceCard(
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .fillMaxWidth(),
+                        cornerRadius = 24.dp,
+                        tint = topGlowAccent,
+                        onClick = { onPlayFromList(allPicks, allPicks.indexOfFirst { it.id == artistPick.id }.coerceAtLeast(0)) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            CoverArt(
+                                coverUrl = artistPick.coverUrl,
+                                coverDataUrl = artistPick.coverDataUrl,
+                                size = 70.dp,
+                                cornerRadius = 35.dp
                             )
-                            Text(
-                                text = if (playlist.provider == "spotify") "Spotify" else "YouTube Music",
-                                fontSize = 11.5.sp,
-                                color = s.inkMuted,
-                                maxLines = 1
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "✦ ARTIST SPOTLIGHT",
+                                    color = s.accent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.8.sp
+                                )
+                                Text(
+                                    text = artistPick.artist,
+                                    color = s.ink,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "♪ ${artistPick.title}",
+                                    color = s.inkMuted,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            SonidoCircleButton(
+                                icon = Icons.Rounded.PlayArrow,
+                                contentDescription = "Play artist spotlight",
+                                highlighted = true,
+                                size = 40.dp,
+                                iconSize = 22.dp,
+                                onClick = {
+                                    onPlayFromList(allPicks, allPicks.indexOfFirst { it.id == artistPick.id }.coerceAtLeast(0))
+                                }
                             )
                         }
                     }
                 }
             }
-        }
 
-        // Quick picks / Your Sound header with "▶ Play all" capsule (Video 00:32!)
-        item {
-            Spacer(modifier = Modifier.height(22.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Quick picks",
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Black,
-                        color = s.ink
-                    )
-                    Text(
-                        text = if (allPicks.isNotEmpty()) "Tap any track to play" else "Sign in or search to populate picks",
-                        fontSize = 12.sp,
-                        color = s.inkMuted
-                    )
-                }
-                if (allPicks.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (isSolid && dark) Color(0xFF28221A) else if (dark) Color(0x20FFFFFF) else s.surfaceAlt)
-                            .border(
-                                width = if (!isSolid && dark) 0.8.dp else 0.dp,
-                                color = Color(0x36FFFFFF),
-                                shape = CircleShape
-                            )
-                            .clickable { onPlayFromList(allPicks, 0) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, null, tint = s.ink, modifier = Modifier.size(15.dp))
-                        Text("Play all", color = s.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-
-        if (allPicks.isEmpty()) {
+            // Quick Picks Header + Enclosed Bento Track Deck
             item {
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp, vertical = 10.dp)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(s.surface)
-                        .border(1.dp, s.border, RoundedCornerShape(20.dp))
-                        .clickable { onOpenSearch() }
-                        .padding(20.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            "Search songs or connect YTM / Spotify",
-                            fontWeight = FontWeight.Bold,
-                            color = s.ink
-                        )
-                        Text(
-                            "Tap here to search across YouTube Music & Spotify, or open Settings to link accounts.",
-                            fontSize = 12.5.sp,
-                            color = s.inkMuted
-                        )
+                Spacer(modifier = Modifier.height(24.dp))
+                SonidoSectionHeader(
+                    title = "Quick picks",
+                    subtitle = if (allPicks.isNotEmpty()) "Trending from your connected feeds" else "Sign in or search to populate picks",
+                    actionLabel = if (allPicks.isNotEmpty()) "Play all" else null,
+                    actionIcon = if (allPicks.isNotEmpty()) Icons.Rounded.PlayArrow else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    onActionClick = {
+                        if (allPicks.isNotEmpty()) onPlayFromList(allPicks, 0) else onOpenSearch()
+                    },
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (allPicks.isEmpty()) {
+                item {
+                    SonidoSurfaceCard(
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .fillMaxWidth(),
+                        cornerRadius = 22.dp,
+                        onClick = onOpenSearch
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                "Search songs or connect YTM / Spotify",
+                                fontWeight = FontWeight.Bold,
+                                color = s.ink,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                "Tap here to search across YouTube Music & Spotify, or open Settings to link your accounts.",
+                                fontSize = 12.5.sp,
+                                color = s.inkMuted
+                            )
+                        }
                     }
                 }
-            }
-        } else {
-            itemsIndexed(allPicks, key = { idx, t -> "home_${t.id}_$idx" }) { idx, track ->
-                TrackRow(
-                    track = track,
-                    isActive = track.id == activeTrackId,
-                    darkTheme = dark,
-                    onClick = { onPlayFromList(allPicks, idx) },
-                    onMoreClick = { onTrackMore(track) },
-                    modifier = Modifier.padding(horizontal = 10.dp)
-                )
+            } else {
+                item {
+                    val deckTracks = allPicks.take(15)
+                    SonidoSurfaceCard(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .fillMaxWidth(),
+                        cornerRadius = 24.dp
+                    ) {
+                        Column(modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)) {
+                            deckTracks.forEachIndexed { idx, track ->
+                                TrackRow(
+                                    track = track,
+                                    isActive = track.id == activeTrackId,
+                                    darkTheme = dark,
+                                    onClick = { onPlayFromList(allPicks, idx) },
+                                    onMoreClick = { onTrackMore(track) }
+                                )
+                                if (idx < deckTracks.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 68.dp, end = 16.dp),
+                                        color = if (dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.06f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun HeaderIconCircle(
+private fun QuickVaultChip(
+    label: String,
     icon: ImageVector,
-    contentDescription: String,
-    dark: Boolean,
-    isSolid: Boolean,
     tint: Color,
     onClick: () -> Unit
 ) {
-    Box(
+    val s = LocalSonidoSurfaces.current
+    val isSolid = LocalSonidoUiStyle.current == UiStyle.SOLID_EXPRESSIVE
+    val dark = s.isDark
+    Row(
         modifier = Modifier
-            .size(36.dp)
+            .height(36.dp)
             .clip(CircleShape)
-            .background(
-                when {
-                    isSolid && dark -> Color(0xFF28221B)
-                    isSolid -> Color(0xFFE7E2D6)
-                    dark -> Color(0x1EFFFFFF)
-                    else -> Color.White
-                }
-            )
+            .background(if (dark) Color(0x1EFFFFFF) else Color.White)
             .border(
-                width = if (!isSolid && dark) 0.8.dp else 0.dp,
-                color = Color(0x34FFFFFF),
+                width = 0.85.dp,
+                color = if (!isSolid && dark) Color(0x36FFFFFF) else s.border,
                 shape = CircleShape
             )
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(18.dp))
-    }
-}
-
-@Composable
-private fun QuickAccessCard(
-    title: String,
-    subtitle: String,
-    frameColor: Color,
-    tileCenter: Color,
-    tileEdge: Color,
-    darkTheme: Boolean,
-    isSolid: Boolean,
-    icon: ImageVector,
-    onClick: () -> Unit
-) {
-    if (isSolid) {
-        // Authentic Screenshot 5 Solid Quick Access Card: dark matte frame enclosing soft radial-lit tile
-        Column(
-            modifier = Modifier
-                .width(136.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(if (darkTheme) frameColor else Color(0xFFEAE5DA))
-                .clickable(onClick = onClick)
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(94.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(tileCenter, tileEdge)
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = Color(0xFFF6E7D7),
-                    modifier = Modifier.size(30.dp)
-                )
-            }
-            Column {
-                Text(
-                    text = title,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (darkTheme) Color.White else SonidoColors.InkDark,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    fontSize = 11.sp,
-                    color = if (darkTheme) Color(0xFFC9C0B5) else Color(0xFF5C584F),
-                    maxLines = 1
-                )
-            }
-        }
-    } else {
-        // Liquid Glass Quick Access Tile
-        Box(
-            modifier = Modifier
-                .width(128.dp)
-                .height(146.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Brush.radialGradient(listOf(tileCenter, tileEdge)))
-                .border(1.dp, Color(0x36FFFFFF), RoundedCornerShape(22.dp))
-                .clickable(onClick = onClick)
-                .padding(14.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .align(Alignment.Center)
-                    .clip(CircleShape)
-                    .background(Color(0x38FFFFFF))
-                    .border(0.8.dp, Color(0x52FFFFFF), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
-            }
-            Column(modifier = Modifier.align(Alignment.BottomStart)) {
-                Text(
-                    text = title,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    fontSize = 11.sp,
-                    color = Color(0xFFD6E0EC),
-                    maxLines = 1
-                )
-            }
-        }
+        Icon(icon, null, tint = tint, modifier = Modifier.size(15.dp))
+        Text(
+            text = label,
+            color = s.ink,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }

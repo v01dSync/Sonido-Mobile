@@ -20,6 +20,7 @@ use sources::accounts::{
     DiscoveredSpotifyPlaylist,
 };
 use sources::cache::{AudioCacheManager, StreamPlayTarget};
+use sources::dns::ResilientDnsResolver;
 use sources::lyrics::{resolve_lyrics_for_track, LyricsCacheManager};
 use sources::puller::{resolve_audio_stream, resolve_video_id};
 use sources::search::search_music;
@@ -139,6 +140,7 @@ impl SonidoCore {
 
         let engine = Arc::new(AudioEngine::new(sample_rate).map_err(SonidoError::from)?);
         let http = reqwest::Client::builder()
+            .dns_resolver(Arc::new(ResilientDnsResolver::new()))
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()
             .map_err(|e| SonidoError::from(format!("Failed to build HTTP client: {e}")))?;

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -55,21 +56,28 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow as UiShadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kyant.backdrop.Backdrop
 import com.sonido.mobile.data.UiStyle
 import com.sonido.mobile.ui.components.CoverArt
 import com.sonido.mobile.ui.components.formatDurationMs
 import com.sonido.mobile.ui.theme.LocalSonidoUiStyle
 import com.sonido.mobile.ui.theme.SonidoColors
+import com.sonido.mobile.ui.theme.rememberSonidoLayerBackdrop
+import com.sonido.mobile.ui.theme.sonidoBubbleHighlight
+import com.sonido.mobile.ui.theme.sonidoGlassSource
+import com.sonido.mobile.ui.theme.sonidoLiquidGlass
 import com.sonido.mobile.ui.theme.toComposeColor
 import uniffi.sonido_core.ColorPalette
 import uniffi.sonido_core.LyricLine
@@ -205,22 +213,12 @@ fun LyricsSheet(
 
     var providerMenuOpen by remember { mutableStateOf(false) }
     var showOffsetStrip by remember { mutableStateOf(false) }
+    var lyricScaleStep by remember { mutableStateOf(1) } // 0 = compact, 1 = normal, 2 = large
+    val activeFontSp = when (lyricScaleStep) { 0 -> 24.sp; 2 -> 32.sp; else -> 28.sp }
+    val inactiveFontSp = when (lyricScaleStep) { 0 -> 20.sp; 2 -> 26.sp; else -> 23.sp }
 
+    val lyricsBackdrop = rememberSonidoLayerBackdrop()
     Box(modifier = Modifier.fillMaxSize()) {
-        // Atmospheric blurred album art background (Video 00:13 - 00:22 / 00:47 - 00:52)
-        if (!isSolid) {
-            CoverArt(
-                coverUrl = track.coverUrl,
-                coverDataUrl = track.coverDataUrl,
-                size = 960.dp,
-                cornerRadius = 0.dp,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(56.dp)
-                    .alpha(0.76f)
-            )
-        }
-
         val backdropColors = if (isSolid) {
             listOf(
                 lerp(Color(0xFF1A1E24), primary, 0.65f),
@@ -229,16 +227,40 @@ fun LyricsSheet(
             )
         } else {
             listOf(
-                lerp(Color(0xB80A080A), primary, 0.38f),
-                lerp(Color(0xCC060507), primary, 0.25f),
+                lerp(Color(0xB40A080A), primary, 0.42f),
+                lerp(Color(0xC8060507), primary, 0.28f),
                 Color(0xEA040406)
+            )
+        }
+
+        // Captured sibling atmosphere backdrop for live Liquid Glass refraction
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (!isSolid) Modifier.sonidoGlassSource(lyricsBackdrop, null) else Modifier)
+        ) {
+            if (!isSolid) {
+                CoverArt(
+                    coverUrl = track.coverUrl,
+                    coverDataUrl = track.coverDataUrl,
+                    size = 960.dp,
+                    cornerRadius = 0.dp,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(56.dp)
+                        .alpha(0.78f)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(backdropColors))
             )
         }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(backdropColors))
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -253,12 +275,14 @@ fun LyricsSheet(
                 Box(
                     modifier = Modifier
                         .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(
-                            width = if (isSolid) 0.dp else 0.8.dp,
-                            color = Color.White.copy(alpha = 0.30f),
-                            shape = CircleShape
+                        .then(
+                            if (!isSolid) {
+                                Modifier
+                                    .sonidoLiquidGlass(backdrop = lyricsBackdrop, shape = CircleShape, blurDp = 12f, scrimAlpha = 0.28f, forceDark = true)
+                                    .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
+                            } else {
+                                Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.14f))
+                            }
                         )
                         .clickable { onClose() },
                     contentAlignment = Alignment.Center
@@ -302,12 +326,14 @@ fun LyricsSheet(
                 Box(
                     modifier = Modifier
                         .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(
-                            width = if (isSolid) 0.dp else 0.8.dp,
-                            color = Color.White.copy(alpha = 0.30f),
-                            shape = CircleShape
+                        .then(
+                            if (!isSolid) {
+                                Modifier
+                                    .sonidoLiquidGlass(backdrop = lyricsBackdrop, shape = CircleShape, blurDp = 12f, scrimAlpha = 0.28f, forceDark = true)
+                                    .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
+                            } else {
+                                Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.14f))
+                            }
                         )
                         .clickable { onRefresh() },
                     contentAlignment = Alignment.Center
@@ -384,10 +410,14 @@ fun LyricsSheet(
                                                     )
                                                     else -> Color.White.copy(alpha = 0.34f)
                                                 }
+                                                val wordGlow = if (effPos >= wStart) {
+                                                    UiShadow(color = accent.copy(alpha = 0.65f), blurRadius = 16f)
+                                                } else null
                                                 withStyle(
                                                     SpanStyle(
                                                         color = color,
-                                                        fontWeight = FontWeight.Black
+                                                        fontWeight = FontWeight.Black,
+                                                        shadow = wordGlow
                                                     )
                                                 ) {
                                                     append(w.text)
@@ -399,16 +429,17 @@ fun LyricsSheet(
                                         }
                                         Text(
                                             text = rich,
-                                            fontSize = 28.sp,
-                                            lineHeight = 35.sp
+                                            fontSize = activeFontSp,
+                                            lineHeight = activeFontSp * 1.24f
                                         )
                                     } else {
                                         Text(
                                             text = primaryText,
                                             color = Color.White,
-                                            fontSize = 28.sp,
-                                            lineHeight = 35.sp,
-                                            fontWeight = FontWeight.Black
+                                            fontSize = activeFontSp,
+                                            lineHeight = activeFontSp * 1.24f,
+                                            fontWeight = FontWeight.Black,
+                                            style = TextStyle(shadow = UiShadow(color = accent.copy(alpha = 0.65f), blurRadius = 16f))
                                         )
                                     }
                                 } else {
@@ -419,9 +450,14 @@ fun LyricsSheet(
                                             isPast -> Color.White.copy(alpha = 0.56f)
                                             else -> Color.White.copy(alpha = 0.34f)
                                         },
-                                        fontSize = if (isActive) 28.sp else 23.sp,
-                                        lineHeight = if (isActive) 35.sp else 30.sp,
-                                        fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold
+                                        fontSize = if (isActive) activeFontSp else inactiveFontSp,
+                                        lineHeight = (if (isActive) activeFontSp else inactiveFontSp) * 1.26f,
+                                        fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold,
+                                        style = if (isActive) {
+                                            TextStyle(shadow = UiShadow(color = accent.copy(alpha = 0.65f), blurRadius = 16f))
+                                        } else {
+                                            TextStyle.Default
+                                        }
                                     )
                                 }
 
@@ -488,9 +524,20 @@ fun LyricsSheet(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Row of circular glass/tonal quick action buttons (Video 00:15 / 00:49)
+                // Sleek Frosted Glass Quick Action Pill Tray
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (!isSolid) {
+                                Modifier
+                                    .sonidoLiquidGlass(backdrop = lyricsBackdrop, shape = CircleShape, interactive = false, blurDp = 14f, scrimAlpha = 0.24f, forceDark = true)
+                                    .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
+                            } else {
+                                Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
+                            }
+                        )
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -498,6 +545,7 @@ fun LyricsSheet(
                         LyricsCircleChip(
                             active = selectedProvider != "auto",
                             isSolid = isSolid,
+                            backdrop = lyricsBackdrop,
                             onClick = { providerMenuOpen = true }
                         ) {
                             Icon(Icons.Rounded.Public, "Lyrics provider", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -521,14 +569,25 @@ fun LyricsSheet(
                     LyricsCircleChip(
                         active = romanizeEnabled,
                         isSolid = isSolid,
+                        backdrop = lyricsBackdrop,
                         onClick = onToggleRomanize
                     ) {
                         Icon(Icons.Rounded.Translate, "Romanize", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
 
                     LyricsCircleChip(
+                        active = lyricScaleStep != 1,
+                        isSolid = isSolid,
+                        backdrop = lyricsBackdrop,
+                        onClick = { lyricScaleStep = (lyricScaleStep + 1) % 3 }
+                    ) {
+                        Icon(Icons.Rounded.FormatSize, "Text size", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+
+                    LyricsCircleChip(
                         active = showOffsetStrip || offsetMs != 0L,
                         isSolid = isSolid,
+                        backdrop = lyricsBackdrop,
                         onClick = { showOffsetStrip = !showOffsetStrip }
                     ) {
                         Icon(Icons.Rounded.Schedule, "Sync offset", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -538,6 +597,7 @@ fun LyricsSheet(
                         active = true,
                         isSolid = isSolid,
                         highlightColor = if (isSolid) SonidoColors.SolidWarmPeach else accent,
+                        backdrop = lyricsBackdrop,
                         onClick = onOpenCinema
                     ) {
                         Icon(
@@ -572,9 +632,15 @@ fun LyricsSheet(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .border(if (isSolid) 0.dp else 0.8.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+                            .then(
+                                if (!isSolid) {
+                                    Modifier
+                                        .sonidoLiquidGlass(backdrop = lyricsBackdrop, shape = CircleShape, blurDp = 12f, scrimAlpha = 0.28f, forceDark = true)
+                                        .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
+                                } else {
+                                    Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.14f))
+                                }
+                            )
                             .clickable { onPrevious() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -586,12 +652,21 @@ fun LyricsSheet(
                     Box(
                         modifier = Modifier
                             .size(56.dp)
-                            .clip(if (isSolid) RoundedCornerShape(18.dp) else CircleShape)
-                            .background(if (isSolid) SonidoColors.SolidWarmPeach else Color.White.copy(alpha = 0.22f))
-                            .border(
-                                width = if (isSolid) 0.dp else 1.dp,
-                                color = Color.White.copy(alpha = 0.44f),
-                                shape = if (isSolid) RoundedCornerShape(18.dp) else CircleShape
+                            .then(
+                                if (!isSolid) {
+                                    Modifier
+                                        .sonidoLiquidGlass(
+                                            backdrop = lyricsBackdrop,
+                                            shape = CircleShape,
+                                            blurDp = 16f,
+                                            scrimAlpha = 0.34f,
+                                            tintColor = accent.copy(alpha = 0.24f),
+                                            forceDark = true
+                                        )
+                                        .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
+                                } else {
+                                    Modifier.clip(RoundedCornerShape(18.dp)).background(SonidoColors.SolidWarmPeach)
+                                }
                             )
                             .clickable { onTogglePlayPause() },
                         contentAlignment = Alignment.Center
@@ -609,9 +684,15 @@ fun LyricsSheet(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .border(if (isSolid) 0.dp else 0.8.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+                            .then(
+                                if (!isSolid) {
+                                    Modifier
+                                        .sonidoLiquidGlass(backdrop = lyricsBackdrop, shape = CircleShape, blurDp = 12f, scrimAlpha = 0.28f, forceDark = true)
+                                        .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
+                                } else {
+                                    Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.14f))
+                                }
+                            )
                             .clickable { onNext() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -628,6 +709,7 @@ private fun LyricsCircleChip(
     active: Boolean,
     isSolid: Boolean,
     highlightColor: Color? = null,
+    backdrop: Backdrop? = null,
     onClick: () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -640,12 +722,21 @@ private fun LyricsCircleChip(
     Box(
         modifier = Modifier
             .size(38.dp)
-            .clip(CircleShape)
-            .background(bg)
-            .border(
-                width = if (isSolid) 0.dp else 0.8.dp,
-                color = Color.White.copy(alpha = if (active) 0.42f else 0.22f),
-                shape = CircleShape
+            .then(
+                if (!isSolid) {
+                    Modifier
+                        .sonidoLiquidGlass(
+                            backdrop = backdrop,
+                            shape = CircleShape,
+                            blurDp = 10f,
+                            scrimAlpha = if (active) 0.34f else 0.24f,
+                            tintColor = highlightColor?.copy(alpha = 0.24f),
+                            forceDark = true
+                        )
+                        .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
+                } else {
+                    Modifier.clip(CircleShape).background(bg)
+                }
             )
             .clickable { onClick() },
         contentAlignment = Alignment.Center
@@ -667,7 +758,7 @@ private fun LyricsMiniScrubber(
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(24.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / max(1f, size.width.toFloat())).coerceIn(0f, 1f)
@@ -695,19 +786,20 @@ private fun LyricsMiniScrubber(
         val midY = size.height / 2f
         val thumbX = (size.width * displayFrac).coerceIn(0f, size.width)
         drawLine(
-            color = Color.White.copy(alpha = 0.22f),
+            color = Color.White.copy(alpha = 0.24f),
             start = Offset(0f, midY),
             end = Offset(size.width, midY),
-            strokeWidth = 3.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = accentColor,
-            start = Offset(0f, midY),
-            end = Offset(thumbX, midY),
             strokeWidth = 3.5.dp.toPx(),
             cap = StrokeCap.Round
         )
-        drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(thumbX, midY))
+        drawLine(
+            brush = Brush.horizontalGradient(listOf(accentColor, Color.White)),
+            start = Offset(0f, midY),
+            end = Offset(thumbX, midY),
+            strokeWidth = 4.2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawCircle(color = accentColor.copy(alpha = 0.42f), radius = 11.dp.toPx(), center = Offset(thumbX, midY))
+        drawCircle(color = Color.White, radius = 6.2.dp.toPx(), center = Offset(thumbX, midY))
     }
 }

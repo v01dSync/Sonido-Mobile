@@ -1,6 +1,7 @@
 package com.sonido.mobile.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,15 +43,20 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.sonido.mobile.data.UiStyle
 import com.sonido.mobile.ui.components.TrackRow
+import com.sonido.mobile.ui.theme.LocalSonidoSurfaces
+import com.sonido.mobile.ui.theme.LocalSonidoUiStyle
 import com.sonido.mobile.ui.theme.SonidoColors
 import com.sonido.mobile.ui.theme.collectionBackdropTint
+import com.sonido.mobile.ui.theme.toComposeColor
 import uniffi.sonido_core.ColorPalette
 import uniffi.sonido_core.TrackInfo
 
@@ -93,15 +99,28 @@ fun CollectionScreen(
         }
     }
 
+    val s = LocalSonidoSurfaces.current
+    val isSolid = LocalSonidoUiStyle.current == UiStyle.SOLID_EXPRESSIVE
     val headerArt = coverUrl ?: tracks.firstOrNull()?.coverUrl
-    val bgColor = palette.collectionBackdropTint()
+    val primaryTint = palette.primary.toComposeColor()
+    val bgColor = if (isSolid) {
+        lerp(Color(0xFF141510), primaryTint, 0.34f)
+    } else {
+        palette.collectionBackdropTint()
+    }
+    val playBtnBg = if (isSolid) SonidoColors.SolidWarmPeach else SonidoColors.AcidLime
+    val playBtnInk = Color(0xFF12140D)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(bgColor, Color(0xFF071316), SonidoColors.DarkDeepBase)
+                    listOf(
+                        bgColor,
+                        lerp(bgColor, Color(0xFF04060A), 0.7f),
+                        if (isSolid) Color(0xFF11120E) else Color(0xFF04060A)
+                    )
                 )
             )
     ) {
@@ -240,7 +259,7 @@ fun CollectionScreen(
                                 Row(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(SonidoColors.AcidLime)
+                                        .background(playBtnBg)
                                         .clickable(enabled = displayedTracks.isNotEmpty()) {
                                             onPlayAll(displayedTracks)
                                         }
@@ -251,12 +270,12 @@ fun CollectionScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
                                         contentDescription = null,
-                                        tint = Color(0xFF10130C),
+                                        tint = playBtnInk,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Text(
                                         text = "Play",
-                                        color = Color(0xFF10130C),
+                                        color = playBtnInk,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -286,13 +305,18 @@ fun CollectionScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(if (selected) SonidoColors.AcidLime else Color(0x22FFFFFF))
+                                    .background(if (selected) playBtnBg else Color(0x22FFFFFF))
+                                    .border(
+                                        width = if (!isSolid && !selected) 0.75.dp else 0.dp,
+                                        color = Color(0x30FFFFFF),
+                                        shape = CircleShape
+                                    )
                                     .clickable { onSelectLibraryTab(tab) }
                                     .padding(horizontal = 14.dp, vertical = 7.dp)
                             ) {
                                 Text(
                                     text = label,
-                                    color = if (selected) Color(0xFF10130C) else Color.White,
+                                    color = if (selected) playBtnInk else Color.White,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -328,14 +352,14 @@ fun CollectionScreen(
                     ) {
                         Text(
                             text = if (sortByTitle) "Title" else "Default order",
-                            color = SonidoColors.AcidLime,
+                            color = playBtnBg,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Icon(
                             imageVector = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
                             contentDescription = null,
-                            tint = SonidoColors.AcidLime,
+                            tint = playBtnBg,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -357,7 +381,7 @@ fun CollectionScreen(
                             .padding(32.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = SonidoColors.AcidLime)
+                        CircularProgressIndicator(color = playBtnBg)
                     }
                 }
             } else if (displayedTracks.isEmpty()) {

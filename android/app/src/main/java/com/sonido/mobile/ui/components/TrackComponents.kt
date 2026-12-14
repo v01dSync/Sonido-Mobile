@@ -213,16 +213,20 @@ fun TrackRow(
                     modifier = Modifier
                         .size(30.dp)
                         .clip(CircleShape)
-                        .background(if (isActive) Color(0xFFE53935) else Color(0x1EFFFFFF))
-                        .border(0.7.dp, Color(0x2CFFFFFF), CircleShape),
+                        .background(if (isActive) Color(0x36C9FA3B) else Color(0x1EFFFFFF))
+                        .border(0.75.dp, if (isActive) SonidoColors.AcidLime.copy(alpha = 0.65f) else Color(0x2CFFFFFF), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isActive) Icons.Rounded.PlayArrow else Icons.Rounded.MoreVert,
-                        contentDescription = "Track options",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    if (isActive) {
+                        EqualizerBarsIndicator(isPlaying = true, color = SonidoColors.AcidLime)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Track options",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             } else {
                 Icon(
@@ -274,35 +278,35 @@ fun TrackActionsSheet(
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
             ListItem(
-                headlineContent = { Text("Play Now") },
                 leadingContent = { Icon(Icons.Rounded.PlayArrow, null) },
-                modifier = Modifier.clickable { onPlayNow(); onDismiss() }
+                onClick = { onPlayNow(); onDismiss() },
+                content = { Text("Play Now") }
             )
             ListItem(
-                headlineContent = { Text("Play Next") },
                 leadingContent = { Icon(Icons.Rounded.QueuePlayNext, null) },
-                modifier = Modifier.clickable { onPlayNext(); onDismiss() }
+                onClick = { onPlayNext(); onDismiss() },
+                content = { Text("Play Next") }
             )
             ListItem(
-                headlineContent = { Text("Add to Queue") },
                 leadingContent = { Icon(Icons.Rounded.AddToQueue, null) },
-                modifier = Modifier.clickable { onAddToQueue(); onDismiss() }
+                onClick = { onAddToQueue(); onDismiss() },
+                content = { Text("Add to Queue") }
             )
             ListItem(
-                headlineContent = { Text(if (isLiked) "Remove from Liked" else "Save to Liked") },
                 leadingContent = {
                     Icon(if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null)
                 },
-                modifier = Modifier.clickable { onToggleLike(); onDismiss() }
+                onClick = { onToggleLike(); onDismiss() },
+                content = { Text(if (isLiked) "Remove from Liked" else "Save to Liked") }
             )
             if (track.source != "local") {
                 ListItem(
-                    headlineContent = { Text(if (track.cached) "Saved Offline" else "Download for Offline") },
                     leadingContent = { Icon(Icons.Rounded.Download, null) },
-                    modifier = Modifier.clickable {
+                    onClick = {
                         if (!track.cached) onDownload()
                         onDismiss()
-                    }
+                    },
+                    content = { Text(if (track.cached) "Saved Offline" else "Download for Offline") }
                 )
             }
         }

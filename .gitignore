@@ -11,14 +11,17 @@ android/.kotlin/
 android/local.properties
 android/build/
 android/*/build/
+android/*/.cxx/
 android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
+dist/
 *.apk
 *.aab
 *.ap_
 *.dex
 *.jks
 *.keystore
+*.hprof
 
 # IDE / OS / Logs
 .idea/

@@ -8,11 +8,11 @@ The official Android mobile companion of **[Sonido](https://github.com/v01dSync/
 ## Features
 
 - **Dual Adaptive UI Modes (Settings → UI Style)**
-  - **Liquid Glass *(Default)***: AMOLED obsidian canvas, translucent frosted glass floating mini-player + capsule navigation bar, specular rim borders, full-bleed edge-to-edge Now Playing artwork, harmonic wave scrubber, and blurred album-art Lyrics canvas.
-  - **Solid Expressive**: Opaque tonal Material surfaces with saturated cover-derived palettes, framed rounded-square album art, vertical-bar pill scrubber, tonal squircle transport buttons, and radial-lit Quick Access cards.
+  - **Liquid Glass *(Default)***: Real-time GPU `RenderEffect` refraction & optical lens distortion on Android 12+ (with translucent frosted fallback on older Android), fluid sliding navigation lens pill, stadium floating mini-player, full-bleed edge-to-edge Now Playing artwork, 3-wave harmonic contour scrubber, and blurred album-art Lyrics canvas.
+  - **Solid Expressive**: Material 3 Expressive matte tonal cards with saturated cover-derived palettes, full-bleed cover art melting into tonal backgrounds, vertical-bar pill scrubber, and tonal squircle transport buttons.
   - **Dark & Light Themes**: Dark Mode enabled by default across all screens.
-- **Music Sources & Smart Offline Vault**
-  - **YouTube Music & Spotify**: Account sign-in/sync, search across sources, playlists, home & taste recommendations, and **Auto-Add (`∞`)** endless radio.
+- **Music Sources, DNS Resilience & Smart Offline Vault**
+  - **YouTube Music & Spotify**: Account sign-in/sync (with automatic DoH `1.1.1.1` / `8.8.8.8` loopback bridge for restricted DNS environments), instant guest trending discovery feed on cold start, live debounced search, playlists, and **Auto-Add (`∞`)** endless radio.
   - **Progressive Streaming & Smart Cache**: Seamless audio playback with Media3 foreground service (`SonidoPlaybackService`), repeat-listen auto-caching thresholds (`1`–`5` plays), configurable storage caps (`500 MB`–`5 GB`), and local audio scanning (`FLAC`, `MP3`, `M4A`, `OGG`, `WAV`).
 - **64-bit Parametric AutoEQ & Graphic EQ**
   - Built-in presets (`Flat`, `Harman`, `Warm`, `Vocal`, `V-Shape`), AutoEQ Parametric `.txt` profile import, 49-point Bezier frequency response curve graph, Bass Shelf, Tilt, and Auto-Preamp headroom protection.

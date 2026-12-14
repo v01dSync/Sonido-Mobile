@@ -21,6 +21,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,12 +52,18 @@ import com.sonido.mobile.ui.screens.CinemaStageOverlay
 import com.sonido.mobile.ui.screens.CollectionScreen
 import com.sonido.mobile.ui.screens.CollectionTab
 import com.sonido.mobile.ui.screens.HomeScreen
+import com.sonido.mobile.ui.screens.LibraryScreen
 import com.sonido.mobile.ui.screens.LyricsSheet
 import com.sonido.mobile.ui.screens.NowPlayingScreen
 import com.sonido.mobile.ui.screens.QueueSheet
 import com.sonido.mobile.ui.screens.SearchScreen
 import com.sonido.mobile.ui.screens.SettingsScreen
+import com.sonido.mobile.ui.theme.LocalSonidoBackdrop
+import com.sonido.mobile.ui.theme.LocalSonidoLiquidState
 import com.sonido.mobile.ui.theme.SonidoTheme
+import com.sonido.mobile.ui.theme.rememberSonidoLayerBackdrop
+import com.sonido.mobile.ui.theme.rememberSonidoLiquidState
+import com.sonido.mobile.ui.theme.sonidoGlassSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -134,6 +141,7 @@ private fun SonidoAppShell(
     val romanizeLyrics by repo.romanizeLyrics.collectAsState()
 
     val library by repo.library.collectAsState()
+    val guestHomePicks by repo.guestHomePicks.collectAsState()
     val eqState by repo.eqState.collectAsState()
     val resolverStatus by repo.resolverStatus.collectAsState()
     val downloads by repo.downloads.collectAsState()
@@ -148,6 +156,7 @@ private fun SonidoAppShell(
 
     var currentTab by remember { mutableStateOf(MainTab.FEED) }
     var collectionTab by remember { mutableStateOf(CollectionTab.QUEUE) }
+    var showVaultCollection by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
 
     var activePlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
@@ -240,7 +249,7 @@ private fun SonidoAppShell(
     }
 
     val activeTrackId = playback.currentTrack?.id
-    val isCurrentScreenDark = darkMode || activePlaylist != null || currentTab == MainTab.LIBRARY || showNowPlaying || showQueue || showLyrics || showCinema
+    val isCurrentScreenDark = darkMode || activePlaylist != null || (currentTab == MainTab.LIBRARY && showVaultCollection) || showNowPlaying || showQueue || showLyrics || showCinema
 
     if (!view.isInEditMode) {
         SideEffect {
@@ -252,7 +261,7 @@ private fun SonidoAppShell(
     }
 
     BackHandler(
-        enabled = showCinema || showQueue || showLyrics || showNowPlaying || showSearch || activePlaylist != null || currentTab != MainTab.FEED
+        enabled = showCinema || showQueue || showLyrics || showNowPlaying || showSearch || activePlaylist != null || (currentTab == MainTab.LIBRARY && showVaultCollection) || currentTab != MainTab.FEED
     ) {
         when {
             showCinema -> showCinema = false
@@ -261,12 +270,25 @@ private fun SonidoAppShell(
             showNowPlaying -> showNowPlaying = false
             showSearch -> showSearch = false
             activePlaylist != null -> activePlaylist = null
+            currentTab == MainTab.LIBRARY && showVaultCollection -> showVaultCollection = false
             currentTab != MainTab.FEED -> currentTab = MainTab.FEED
         }
     }
 
+    val layerBackdrop = rememberSonidoLayerBackdrop()
+    val liquidState = rememberSonidoLiquidState()
+
+    CompositionLocalProvider(
+        LocalSonidoBackdrop provides layerBackdrop,
+        LocalSonidoLiquidState provides liquidState
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        // Primary screen layer
+        // Primary screen layer (sibling source captured for real-time glass refraction)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .sonidoGlassSource(layerBackdrop, liquidState)
+        ) {
         when {
             showSearch -> {
                 SearchScreen(
@@ -301,7 +323,12 @@ private fun SonidoAppShell(
             currentTab == MainTab.FEED -> {
                 HomeScreen(
                     library = library,
+                    guestPicks = guestHomePicks,
                     activeTrackId = activeTrackId,
+                    currentTrack = playback.currentTrack,
+                    isPlaying = playback.isPlaying,
+                    queueSize = queue.size,
+                    palette = palette,
                     downloadedCount = downloads.size,
                     likedCount = likedIds.size,
                     localCount = localTracks.size,
@@ -309,22 +336,59 @@ private fun SonidoAppShell(
                     onOpenSearch = { showSearch = true },
                     onOpenDownloads = {
                         collectionTab = CollectionTab.DOWNLOADS
+                        showVaultCollection = true
                         currentTab = MainTab.LIBRARY
                     },
                     onOpenLiked = {
                         collectionTab = CollectionTab.LIKED
+                        showVaultCollection = true
                         currentTab = MainTab.LIBRARY
                     },
                     onOpenLocal = {
                         if (localTracks.isEmpty()) scanDeviceAudio()
                         collectionTab = CollectionTab.LOCAL
+                        showVaultCollection = true
                         currentTab = MainTab.LIBRARY
+                    },
+                    onOpenQueueTab = {
+                        collectionTab = CollectionTab.QUEUE
+                        showVaultCollection = true
+                        currentTab = MainTab.LIBRARY
+                    },
+                    onOpenNowPlaying = {
+                        if (playback.currentTrack != null) showNowPlaying = true
                     },
                     onOpenAccounts = { currentTab = MainTab.SETTINGS },
                     onOpenPlaylist = { openPlaylist(it) },
                     onPlayFromList = { list, idx -> repo.playFromQueue(list, idx) },
                     onRefreshTaste = { repo.refreshTasteAsync() },
                     onTrackMore = { sheetTrack = it }
+                )
+            }
+
+            currentTab == MainTab.LIBRARY && !showVaultCollection -> {
+                LibraryScreen(
+                    playlists = library.playlists,
+                    queueCount = queue.size,
+                    downloadsCount = downloads.size,
+                    likedCount = likedTracks.size,
+                    localCount = localTracks.size,
+                    onOpenVaultTab = { newTab ->
+                        collectionTab = newTab
+                        if (newTab == CollectionTab.LOCAL && localTracks.isEmpty()) {
+                            scanDeviceAudio()
+                        }
+                        showVaultCollection = true
+                    },
+                    onOpenPlaylist = { openPlaylist(it) },
+                    onPlayLiked = {
+                        if (likedTracks.isNotEmpty()) repo.playFromQueue(likedTracks, 0)
+                        else {
+                            collectionTab = CollectionTab.LIKED
+                            showVaultCollection = true
+                        }
+                    },
+                    onScanLocal = { scanDeviceAudio() }
                 )
             }
 
@@ -347,7 +411,8 @@ private fun SonidoAppShell(
                     activeTrackId = activeTrackId,
                     palette = palette,
                     loading = false,
-                    showBack = false,
+                    showBack = true,
+                    onBack = { showVaultCollection = false },
                     selectedLibraryTab = collectionTab,
                     onSelectLibraryTab = { newTab ->
                         collectionTab = newTab
@@ -411,11 +476,12 @@ private fun SonidoAppShell(
                 )
             }
         }
+        }
 
         // Detached Floating Mini-Player + Bottom Capsule Nav (Screen 1 & Screen 3)
         val hideChrome = showNowPlaying || showQueue || showLyrics || showCinema
         if (!hideChrome) {
-            val isDarkSurface = darkMode || activePlaylist != null || currentTab == MainTab.LIBRARY
+            val isDarkSurface = darkMode || activePlaylist != null || (currentTab == MainTab.LIBRARY && showVaultCollection)
             FloatingBottomChrome(
                 currentTab = currentTab,
                 playback = playback,
@@ -424,6 +490,11 @@ private fun SonidoAppShell(
                 onSelectTab = { tab ->
                     activePlaylist = null
                     showSearch = false
+                    if (tab == MainTab.LIBRARY && currentTab == MainTab.LIBRARY) {
+                        showVaultCollection = false
+                    } else if (tab != MainTab.LIBRARY) {
+                        showVaultCollection = false
+                    }
                     currentTab = tab
                 },
                 onOpenNowPlaying = {
@@ -431,6 +502,7 @@ private fun SonidoAppShell(
                 },
                 onTogglePlayPause = { repo.togglePlayPause() },
                 onNext = { repo.nextTrack(isAuto = false) },
+                onPrevious = { repo.previousTrack() },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
@@ -446,6 +518,7 @@ private fun SonidoAppShell(
                 palette = palette,
                 audioFrame = audioFrame,
                 lyrics = lyrics,
+                eqState = eqState,
                 isLiked = playback.currentTrack?.id?.let { it in likedIds } == true,
                 shuffleEnabled = shuffleEnabled,
                 repeatMode = repeatMode,
@@ -547,6 +620,7 @@ private fun SonidoAppShell(
                 onClose = { showCinema = false }
             )
         }
+    }
     }
 
     sheetTrack?.let { target ->
