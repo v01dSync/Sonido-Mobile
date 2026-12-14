@@ -132,8 +132,7 @@ private fun SonidoAppShell(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
 
-    val playback by repo.playback.collectAsState()
-    val audioFrame by repo.audioFrame.collectAsState()
+    val playback by repo.playbackMeta.collectAsState()
     val palette by repo.palette.collectAsState()
     val lyrics by repo.lyrics.collectAsState()
     val lyricsProvider by repo.lyricsProvider.collectAsState()
@@ -485,6 +484,7 @@ private fun SonidoAppShell(
             FloatingBottomChrome(
                 currentTab = currentTab,
                 playback = playback,
+                positionMsFlow = repo.positionMs,
                 palette = palette,
                 isDarkSurface = isDarkSurface,
                 onSelectTab = { tab ->
@@ -515,8 +515,9 @@ private fun SonidoAppShell(
         ) {
             NowPlayingScreen(
                 playback = playback,
+                positionMsFlow = repo.positionMs,
+                audioFrameFlow = repo.audioFrame,
                 palette = palette,
-                audioFrame = audioFrame,
                 lyrics = lyrics,
                 eqState = eqState,
                 isLiked = playback.currentTrack?.id?.let { it in likedIds } == true,
@@ -577,7 +578,7 @@ private fun SonidoAppShell(
                     track = current,
                     lyrics = lyrics,
                     palette = palette,
-                    positionMs = playback.positionMs.toLong(),
+                    positionMsFlow = repo.positionMs,
                     durationMs = playback.durationMs.toLong(),
                     isPlaying = playback.isPlaying,
                     selectedProvider = lyricsProvider,
@@ -607,12 +608,14 @@ private fun SonidoAppShell(
             enter = fadeIn(),
             exit = fadeOut()
         ) {
+            val cinemaPlayback by repo.playback.collectAsState()
+            val cinemaAudioFrame by repo.audioFrame.collectAsState()
             CinemaStageOverlay(
-                track = playback.currentTrack,
-                playback = playback,
+                track = cinemaPlayback.currentTrack,
+                playback = cinemaPlayback,
                 lyrics = lyrics,
                 palette = palette,
-                audioFrame = audioFrame,
+                audioFrame = cinemaAudioFrame,
                 offsetMs = lyricsOffsetMs,
                 romanizeEnabled = romanizeLyrics,
                 onTogglePlayPause = { repo.togglePlayPause() },

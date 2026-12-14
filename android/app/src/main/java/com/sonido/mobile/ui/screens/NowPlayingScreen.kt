@@ -63,6 +63,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,8 +71,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -108,9 +107,11 @@ import com.sonido.mobile.ui.theme.sonidoBubbleHighlight
 import com.sonido.mobile.ui.theme.sonidoGlassSource
 import com.sonido.mobile.ui.theme.sonidoLiquidGlass
 import com.sonido.mobile.ui.theme.toComposeColor
+import kotlinx.coroutines.flow.StateFlow
 import uniffi.sonido_core.AudioFrame
 import uniffi.sonido_core.ColorPalette
 import uniffi.sonido_core.EqStateResponse
+import uniffi.sonido_core.LyricLine
 import uniffi.sonido_core.LyricsTrack
 import uniffi.sonido_core.PlaybackSnapshot
 import uniffi.sonido_core.TrackInfo
@@ -140,8 +141,9 @@ private fun enrichCoverColor(color: Color, targetSat: Float, targetLightness: Fl
 @Composable
 fun NowPlayingScreen(
     playback: PlaybackSnapshot,
+    positionMsFlow: StateFlow<Long>,
+    audioFrameFlow: StateFlow<AudioFrame?>,
     palette: ColorPalette,
-    audioFrame: AudioFrame?,
     lyrics: LyricsTrack?,
     eqState: EqStateResponse,
     isLiked: Boolean,
@@ -170,6 +172,7 @@ fun NowPlayingScreen(
     if (uiStyle == UiStyle.SOLID_EXPRESSIVE) {
         SolidNowPlayingContent(
             playback = playback,
+            positionMsFlow = positionMsFlow,
             palette = palette,
             lyrics = lyrics,
             isLiked = isLiked,
@@ -195,8 +198,9 @@ fun NowPlayingScreen(
     } else {
         GlassNowPlayingContent(
             playback = playback,
+            positionMsFlow = positionMsFlow,
+            audioFrameFlow = audioFrameFlow,
             palette = palette,
-            audioFrame = audioFrame,
             lyrics = lyrics,
             isLiked = isLiked,
             shuffleEnabled = shuffleEnabled,
@@ -221,10 +225,11 @@ fun NowPlayingScreen(
     }
 
     if (showSignalPath && playback.currentTrack != null) {
+        val currentFrame by audioFrameFlow.collectAsState()
         SignalPathInspectorSheet(
             playback = playback,
             eqState = eqState,
-            audioFrame = audioFrame,
+            audioFrame = currentFrame,
             palette = palette,
             onDismiss = { showSignalPath = false },
             onOpenAutoEq = {
@@ -238,8 +243,9 @@ fun NowPlayingScreen(
 @Composable
 private fun GlassNowPlayingContent(
     playback: PlaybackSnapshot,
+    positionMsFlow: StateFlow<Long>,
+    audioFrameFlow: StateFlow<AudioFrame?>,
     palette: ColorPalette,
-    audioFrame: AudioFrame?,
     lyrics: LyricsTrack?,
     isLiked: Boolean,
     shuffleEnabled: Boolean,
@@ -266,28 +272,10 @@ private fun GlassNowPlayingContent(
     val glowTint = enrichCoverColor(palette.primary.toComposeColor(), targetSat = 0.64f, targetLightness = 0.22f)
 
     val durationMs = playback.durationMs.toLong().coerceAtLeast(1L)
-    val posMs = playback.positionMs.toLong().coerceIn(0L, durationMs)
-    val progress = (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    val remainingMs = (durationMs - posMs).coerceAtLeast(0L)
-
     val lyricsLines = lyrics?.lines ?: emptyList()
     val hasSyncedLyrics = lyricsLines.isNotEmpty() &&
         (lyrics?.syncMode == "word" || lyrics?.syncMode == "line")
-    val activeLyricIdx = remember(lyricsLines, posMs) {
-        findActiveLyricLineIndex(lyricsLines, posMs)
-    }
     var inlineLyricsPeek by remember(track.id) { mutableStateOf(false) }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "wavePhase")
-    val wavePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
-            repeatMode = AnimRepeatMode.Restart
-        ),
-        label = "wavePhaseFloat"
-    )
 
     var swipeAccum by remember { mutableFloatStateOf(0f) }
     val npBackdrop = rememberSonidoLayerBackdrop()
@@ -312,25 +300,20 @@ private fun GlassNowPlayingContent(
                 )
             }
     ) {
-        // Captured backdrop source sibling for real-time Liquid Glass lens refraction behind controls
-        val lowerObsidian = lerp(Color(0xFF040508), glowTint, 0.24f)
+        // Static captured backdrop source sibling (never invalidated by 60Hz position ticks)
+        val lowerObsidian = lerp(Color(0xFF040508), glowTint, 0.28f)
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to lerp(Color(0xFF0D1119), glowTint, 0.45f),
+                        0.55f to lowerObsidian,
+                        1.0f to Color(0xFF030407)
+                    )
+                )
                 .sonidoGlassSource(npBackdrop, null)
         ) {
-            // Deep blurred atmospheric artwork backdrop (never looks cut or boxed)
-            CoverArt(
-                coverUrl = track.coverUrl,
-                coverDataUrl = track.coverDataUrl,
-                size = 960.dp,
-                cornerRadius = 0.dp,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(68.dp)
-                    .alpha(0.56f)
-            )
-
             // Full-bleed edge-to-edge top hero artwork melting seamlessly into dark lower canvas
             Box(
                 modifier = Modifier
@@ -360,21 +343,6 @@ private fun GlassNowPlayingContent(
                         )
                 )
             }
-
-            // Lower atmospheric obsidian vignette under controls
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.46f)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to lowerObsidian.copy(alpha = 0.0f),
-                            0.18f to lowerObsidian.copy(alpha = 0.88f),
-                            1.0f to Color(0xFA030407)
-                        )
-                    )
-            )
         }
 
         Column(
@@ -460,127 +428,20 @@ private fun GlassNowPlayingContent(
                     label = "heroLyricsToggle"
                 ) { showPeek ->
                     if (!showPeek) {
-                        // Active synced lyric line gently floating right above title (Reference Image 1 / Video 00:07)
-                        val activeLine = if (hasSyncedLyrics && activeLyricIdx >= 0) {
-                            lyricsLines.getOrNull(activeLyricIdx)
-                        } else null
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = 8.dp),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
-                            if (activeLine != null) {
-                                Text(
-                                    text = activeLine.romanized?.takeIf { r -> r.isNotBlank() } ?: activeLine.text,
-                                    color = Color.White,
-                                    fontSize = 17.5.sp,
-                                    lineHeight = 23.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 8.dp)
-                                )
-                            } else if (hasSyncedLyrics) {
-                                Row(
-                                    modifier = Modifier
-                                        .sonidoLiquidGlass(
-                                            backdrop = npBackdrop,
-                                            shape = CircleShape,
-                                            interactive = false,
-                                            blurDp = 10f,
-                                            scrimAlpha = 0.34f,
-                                            forceDark = true
-                                        )
-                                        .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
-                                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(Icons.Rounded.FormatQuote, null, tint = Color.White, modifier = Modifier.size(13.dp))
-                                    Text("Tap cover for live lyrics", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
+                        ActiveFloatingLyricText(
+                            lyricsLines = lyricsLines,
+                            hasSyncedLyrics = hasSyncedLyrics,
+                            positionMsFlow = positionMsFlow,
+                            npBackdrop = npBackdrop
+                        )
                     } else {
-                        val peekShape = SquircleShape(28.dp)
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = 350.dp)
-                                .fillMaxWidth()
-                                .aspectRatio(1.12f)
-                                .padding(bottom = 8.dp)
-                                .sonidoLiquidGlass(
-                                    backdrop = npBackdrop,
-                                    shape = peekShape,
-                                    interactive = true,
-                                    pressedScale = 0.99f,
-                                    blurDp = 18f,
-                                    scrimAlpha = 0.50f,
-                                    forceDark = true
-                                )
-                                .sonidoBubbleHighlight(isDark = true, cornerRadius = 28.dp)
-                                .clickable { inlineLyricsPeek = false }
-                                .padding(18.dp)
-                        ) {
-                            val currentIdx = activeLyricIdx.coerceAtLeast(0)
-                            val prevLine = lyricsLines.getOrNull(currentIdx - 1)
-                            val activeLine = lyricsLines.getOrNull(currentIdx)
-                            val nextLine = lyricsLines.getOrNull(currentIdx + 1)
-                            Column(
-                                modifier = Modifier.align(Alignment.Center),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                prevLine?.let {
-                                    Text(
-                                        text = it.romanized?.takeIf { r -> r.isNotBlank() } ?: it.text,
-                                        color = Color.White.copy(alpha = 0.40f),
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                activeLine?.let {
-                                    Text(
-                                        text = it.romanized?.takeIf { r -> r.isNotBlank() } ?: it.text,
-                                        color = Color.White,
-                                        fontSize = 22.sp,
-                                        lineHeight = 27.sp,
-                                        fontWeight = FontWeight.Black,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                nextLine?.let {
-                                    Text(
-                                        text = it.romanized?.takeIf { r -> r.isNotBlank() } ?: it.text,
-                                        color = Color.White.copy(alpha = 0.56f),
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .clip(CircleShape)
-                                    .background(Color(0x2EFFFFFF))
-                                    .border(0.75.dp, Color(0x52FFFFFF), CircleShape)
-                                    .clickable { onOpenLyrics() }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Rounded.OpenInFull, null, tint = Color.White, modifier = Modifier.size(12.dp))
-                                Text("Full Lyrics", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
+                        InlineLyricsPeekCard(
+                            lyricsLines = lyricsLines,
+                            positionMsFlow = positionMsFlow,
+                            npBackdrop = npBackdrop,
+                            onClosePeek = { inlineLyricsPeek = false },
+                            onOpenLyrics = onOpenLyrics
+                        )
                     }
                 }
             }
@@ -635,28 +496,15 @@ private fun GlassNowPlayingContent(
                     }
                 }
 
-                // Taut Double-Braided Harmonic Wave Scrubber
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HarmonicWaveScrubber(
-                        progress = progress,
-                        isPlaying = playback.isPlaying,
-                        wavePhase = wavePhase,
-                        energy = audioFrame?.energy ?: 0.3f,
-                        bass = audioFrame?.bass ?: 0.25f,
-                        accentColor = coverAccent,
-                        onSeekFraction = { frac ->
-                            onSeek((frac * durationMs.toFloat()).toLong())
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(formatDurationMs(posMs), color = Color.White.copy(alpha = 0.72f), fontSize = 11.5.sp)
-                        Text("-${formatDurationMs(remainingMs)}", color = Color.White.copy(alpha = 0.72f), fontSize = 11.5.sp)
-                    }
-                }
+                // Scoped wave progress section (only this leaf recomposes at 60Hz during playback)
+                GlassWaveProgressSection(
+                    positionMsFlow = positionMsFlow,
+                    durationMs = durationMs,
+                    isPlaying = playback.isPlaying,
+                    audioFrameFlow = audioFrameFlow,
+                    accentColor = coverAccent,
+                    onSeek = onSeek
+                )
 
                 // Compact Glass Signal Path Pill
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -832,6 +680,7 @@ private fun GlassNowPlayingContent(
 @Composable
 private fun SolidNowPlayingContent(
     playback: PlaybackSnapshot,
+    positionMsFlow: StateFlow<Long>,
     palette: ColorPalette,
     lyrics: LyricsTrack?,
     isLiked: Boolean,
@@ -858,17 +707,14 @@ private fun SolidNowPlayingContent(
     val rawPrimary = palette.primary.toComposeColor()
     val rawAccent = palette.accent.toComposeColor()
 
-    val bgTop = enrichCoverColor(rawPrimary, targetSat = 0.65f, targetLightness = 0.27f)
-    val bgMid = enrichCoverColor(rawPrimary, targetSat = 0.60f, targetLightness = 0.19f)
-    val bgBot = enrichCoverColor(rawPrimary, targetSat = 0.54f, targetLightness = 0.10f)
-    val secondaryCircleBg = enrichCoverColor(rawPrimary, targetSat = 0.48f, targetLightness = 0.26f)
-    val primarySquircleBg = enrichCoverColor(rawAccent, targetSat = 0.60f, targetLightness = 0.79f)
-    val deckTileBg = enrichCoverColor(rawPrimary, targetSat = 0.50f, targetLightness = 0.18f)
+    val bgTop = enrichCoverColor(rawPrimary, targetSat = 0.70f, targetLightness = 0.28f)
+    val bgMid = enrichCoverColor(rawPrimary, targetSat = 0.68f, targetLightness = 0.22f)
+    val bgBot = enrichCoverColor(rawPrimary, targetSat = 0.62f, targetLightness = 0.14f)
+    val secondaryCircleBg = enrichCoverColor(rawPrimary, targetSat = 0.56f, targetLightness = 0.30f)
+    val primarySquircleBg = enrichCoverColor(rawAccent, targetSat = 0.72f, targetLightness = 0.82f)
+    val deckTileBg = enrichCoverColor(rawPrimary, targetSat = 0.58f, targetLightness = 0.24f)
 
     val durationMs = playback.durationMs.toLong().coerceAtLeast(1L)
-    val posMs = playback.positionMs.toLong().coerceIn(0L, durationMs)
-    val progress = (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    val remainingMs = (durationMs - posMs).coerceAtLeast(0L)
 
     var swipeAccum by remember { mutableFloatStateOf(0f) }
 
@@ -1060,24 +906,13 @@ private fun SolidNowPlayingContent(
                 }
             }
 
-            // Solid pill scrubber with tall vertical pill thumb
-            Column(modifier = Modifier.fillMaxWidth()) {
-                SolidVerticalThumbScrubber(
-                    progress = progress,
-                    trackUnfilledColor = Color.White.copy(alpha = 0.24f),
-                    onSeekFraction = { frac ->
-                        onSeek((frac * durationMs.toFloat()).toLong())
-                    }
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(formatDurationMs(posMs), color = Color.White.copy(alpha = 0.85f), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text("-${formatDurationMs(remainingMs)}", color = Color.White.copy(alpha = 0.85f), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
+            // Solid pill scrubber with tall vertical pill thumb (scoped position collection)
+            SolidProgressSection(
+                positionMsFlow = positionMsFlow,
+                durationMs = durationMs,
+                trackUnfilledColor = Color.White.copy(alpha = 0.24f),
+                onSeek = onSeek
+            )
 
             // Signal Path / Codec pill
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -1598,10 +1433,223 @@ private fun GlassBottomPill(
 }
 
 @Composable
+private fun ActiveFloatingLyricText(
+    lyricsLines: List<LyricLine>,
+    hasSyncedLyrics: Boolean,
+    positionMsFlow: StateFlow<Long>,
+    npBackdrop: Backdrop
+) {
+    val posMs by positionMsFlow.collectAsState()
+    val activeIdx = remember(lyricsLines, posMs) {
+        findActiveLyricLineIndex(lyricsLines, posMs)
+    }
+    val activeLine = if (hasSyncedLyrics && activeIdx >= 0) {
+        lyricsLines.getOrNull(activeIdx)
+    } else null
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 8.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        if (activeLine != null) {
+            Text(
+                text = activeLine.romanized?.takeIf { r -> r.isNotBlank() } ?: activeLine.text,
+                color = Color.White,
+                fontSize = 17.5.sp,
+                lineHeight = 23.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+            )
+        } else if (hasSyncedLyrics) {
+            Row(
+                modifier = Modifier
+                    .sonidoLiquidGlass(
+                        backdrop = npBackdrop,
+                        shape = CircleShape,
+                        interactive = false,
+                        blurDp = 8f,
+                        scrimAlpha = 0.34f,
+                        forceDark = true
+                    )
+                    .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(Icons.Rounded.FormatQuote, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                Text("Tap cover for live lyrics", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineLyricsPeekCard(
+    lyricsLines: List<LyricLine>,
+    positionMsFlow: StateFlow<Long>,
+    npBackdrop: Backdrop,
+    onClosePeek: () -> Unit,
+    onOpenLyrics: () -> Unit
+) {
+    val posMs by positionMsFlow.collectAsState()
+    val activeIdx = remember(lyricsLines, posMs) {
+        findActiveLyricLineIndex(lyricsLines, posMs)
+    }
+    val peekShape = SquircleShape(28.dp)
+    Box(
+        modifier = Modifier
+            .widthIn(max = 350.dp)
+            .fillMaxWidth()
+            .aspectRatio(1.12f)
+            .padding(bottom = 8.dp)
+            .sonidoLiquidGlass(
+                backdrop = npBackdrop,
+                shape = peekShape,
+                interactive = true,
+                pressedScale = 0.99f,
+                blurDp = 12f,
+                scrimAlpha = 0.50f,
+                forceDark = true
+            )
+            .sonidoBubbleHighlight(isDark = true, cornerRadius = 28.dp)
+            .clickable { onClosePeek() }
+            .padding(18.dp)
+    ) {
+        val currentIdx = activeIdx.coerceAtLeast(0)
+        val prevLine = lyricsLines.getOrNull(currentIdx - 1)
+        val activeLine = lyricsLines.getOrNull(currentIdx)
+        val nextLine = lyricsLines.getOrNull(currentIdx + 1)
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            prevLine?.let {
+                Text(
+                    text = it.romanized?.takeIf { r -> r.isNotBlank() } ?: it.text,
+                    color = Color.White.copy(alpha = 0.40f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            activeLine?.let {
+                Text(
+                    text = it.romanized?.takeIf { r -> r.isNotBlank() } ?: it.text,
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    lineHeight = 27.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            nextLine?.let {
+                Text(
+                    text = it.romanized?.takeIf { r -> r.isNotBlank() } ?: it.text,
+                    color = Color.White.copy(alpha = 0.56f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .clip(CircleShape)
+                .background(Color(0x2EFFFFFF))
+                .border(0.75.dp, Color(0x52FFFFFF), CircleShape)
+                .clickable { onOpenLyrics() }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(Icons.Rounded.OpenInFull, null, tint = Color.White, modifier = Modifier.size(12.dp))
+            Text("Full Lyrics", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun GlassWaveProgressSection(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    isPlaying: Boolean,
+    audioFrameFlow: StateFlow<AudioFrame?>,
+    accentColor: Color,
+    onSeek: (Long) -> Unit
+) {
+    val rawPosMs by positionMsFlow.collectAsState()
+    val posMs = rawPosMs.coerceIn(0L, durationMs)
+    val progress = (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    val remainingMs = (durationMs - posMs).coerceAtLeast(0L)
+    val frame by audioFrameFlow.collectAsState()
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HarmonicWaveScrubber(
+            progress = progress,
+            isPlaying = isPlaying,
+            energy = frame?.energy ?: 0.3f,
+            bass = frame?.bass ?: 0.25f,
+            accentColor = accentColor,
+            onSeekFraction = { frac ->
+                onSeek((frac * durationMs.toFloat()).toLong())
+            }
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(formatDurationMs(posMs), color = Color.White.copy(alpha = 0.72f), fontSize = 11.5.sp)
+            Text("-${formatDurationMs(remainingMs)}", color = Color.White.copy(alpha = 0.72f), fontSize = 11.5.sp)
+        }
+    }
+}
+
+@Composable
+private fun SolidProgressSection(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    trackUnfilledColor: Color,
+    onSeek: (Long) -> Unit
+) {
+    val rawPosMs by positionMsFlow.collectAsState()
+    val posMs = rawPosMs.coerceIn(0L, durationMs)
+    val progress = (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    val remainingMs = (durationMs - posMs).coerceAtLeast(0L)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SolidVerticalThumbScrubber(
+            progress = progress,
+            trackUnfilledColor = trackUnfilledColor,
+            onSeekFraction = { frac ->
+                onSeek((frac * durationMs.toFloat()).toLong())
+            }
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(formatDurationMs(posMs), color = Color.White.copy(alpha = 0.85f), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("-${formatDurationMs(remainingMs)}", color = Color.White.copy(alpha = 0.85f), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
 private fun HarmonicWaveScrubber(
     progress: Float,
     isPlaying: Boolean,
-    wavePhase: Float,
     energy: Float,
     bass: Float,
     accentColor: Color,
@@ -1610,6 +1658,16 @@ private fun HarmonicWaveScrubber(
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(progress) }
     val displayFrac = if (dragging) dragFraction else progress
+    val infiniteTransition = rememberInfiniteTransition(label = "wavePhase")
+    val animPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            repeatMode = AnimRepeatMode.Restart
+        ),
+        label = "wavePhaseFloat"
+    )
     val waveActivity by animateFloatAsState(
         targetValue = when {
             dragging -> 0.16f
@@ -1652,6 +1710,7 @@ private fun HarmonicWaveScrubber(
         val thumbX = (size.width * displayFrac).coerceIn(0f, size.width)
         val strokePx = 2.6.dp.toPx()
         val halfStroke = strokePx / 2f
+        val wavePhase = if (isPlaying) animPhase else 0f
 
         // Unplayed crisp glass rail
         if (thumbX < size.width) {
@@ -1667,7 +1726,6 @@ private fun HarmonicWaveScrubber(
         // Rolling multi-harmonic luminous contour clipped strictly up to thumbX
         if (thumbX > 4f) {
             clipRect(left = -halfStroke, top = 0f, right = thumbX + halfStroke, bottom = size.height) {
-                // Smooth baseline anchor rail under waves
                 drawLine(
                     color = accentColor.copy(alpha = 0.34f),
                     start = Offset(0f, midY),
@@ -1700,13 +1758,11 @@ private fun HarmonicWaveScrubber(
                     return path
                 }
 
-                // Subtle trailing harmonic glow
                 drawPath(
                     path = buildHarmonicPath(wavelengthPx = 112f, phaseOffset = 1.9f, speedMult = 1.25f, ampDp = 3.0f),
                     color = accentColor.copy(alpha = 0.62f),
                     style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
-                // Primary iridescent rolling ribbon
                 drawPath(
                     path = buildHarmonicPath(wavelengthPx = 148f, phaseOffset = 0f, speedMult = 1.0f, ampDp = 3.8f),
                     brush = Brush.horizontalGradient(
@@ -1716,7 +1772,6 @@ private fun HarmonicWaveScrubber(
                     ),
                     style = Stroke(width = 3.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
-                // Fine crisp counter-phase shimmer
                 drawPath(
                     path = buildHarmonicPath(wavelengthPx = 86f, phaseOffset = 3.3f, speedMult = 1.5f, ampDp = 2.0f),
                     color = Color.White.copy(alpha = 0.70f),

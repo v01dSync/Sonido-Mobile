@@ -87,7 +87,9 @@ import com.sonido.mobile.ui.theme.toComposeColor
 import io.github.fletchmckee.liquid.liquefiable
 import io.github.fletchmckee.liquid.liquid
 import io.github.fletchmckee.liquid.rememberLiquidState
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.runtime.collectAsState
 import uniffi.sonido_core.ColorPalette
 import uniffi.sonido_core.PlaybackSnapshot
 import kotlin.math.abs
@@ -104,6 +106,7 @@ enum class MainTab(val label: String, val icon: ImageVector) {
 fun FloatingBottomChrome(
     currentTab: MainTab,
     playback: PlaybackSnapshot,
+    positionMsFlow: StateFlow<Long>,
     palette: ColorPalette,
     isDarkSurface: Boolean,
     onSelectTab: (MainTab) -> Unit,
@@ -118,6 +121,7 @@ fun FloatingBottomChrome(
         SolidExpressiveBottomChrome(
             currentTab = currentTab,
             playback = playback,
+            positionMsFlow = positionMsFlow,
             palette = palette,
             isDarkSurface = isDarkSurface,
             onSelectTab = onSelectTab,
@@ -130,6 +134,7 @@ fun FloatingBottomChrome(
         LiquidGlassBottomChrome(
             currentTab = currentTab,
             playback = playback,
+            positionMsFlow = positionMsFlow,
             palette = palette,
             isDarkSurface = isDarkSurface,
             onSelectTab = onSelectTab,
@@ -146,6 +151,7 @@ fun FloatingBottomChrome(
 private fun LiquidGlassBottomChrome(
     currentTab: MainTab,
     playback: PlaybackSnapshot,
+    positionMsFlow: StateFlow<Long>,
     palette: ColorPalette,
     isDarkSurface: Boolean,
     onSelectTab: (MainTab) -> Unit,
@@ -186,10 +192,6 @@ private fun LiquidGlassBottomChrome(
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             if (track != null) {
-                val progress = if (playback.durationMs > 0u) {
-                    (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-
                 var swipeX by remember { mutableFloatStateOf(0f) }
                 val miniShape = CircleShape
 
@@ -300,30 +302,13 @@ private fun LiquidGlassBottomChrome(
                             }
                         }
 
-                        // Inset luminous progress hairline
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 22.dp)
-                                .height(2.5.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = if (isDarkSurface) 0.12f else 0.18f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(progress)
-                                    .height(2.5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(
-                                                if (isDarkSurface) Color.White else SonidoColors.HomeTeal,
-                                                lerp(paletteAccent, Color.White, 0.45f)
-                                            )
-                                        )
-                                    )
-                            )
-                        }
+                        // Inset luminous progress hairline (collects positionMsFlow locally without invalidating nav/backdrop)
+                        MiniPlayerGlassProgressLine(
+                            positionMsFlow = positionMsFlow,
+                            durationMs = playback.durationMs.toLong().coerceAtLeast(1L),
+                            isDarkSurface = isDarkSurface,
+                            paletteAccent = paletteAccent
+                        )
                         Spacer(modifier = Modifier.height(3.dp))
                     }
                 }
@@ -591,9 +576,44 @@ private fun LiquidSlidingNavigationBar(
 }
 
 @Composable
+private fun MiniPlayerGlassProgressLine(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    isDarkSurface: Boolean,
+    paletteAccent: Color
+) {
+    val posMs by positionMsFlow.collectAsState()
+    val progress = (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 22.dp)
+            .height(2.5.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = if (isDarkSurface) 0.12f else 0.18f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(progress)
+                .height(2.5.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            if (isDarkSurface) Color.White else SonidoColors.HomeTeal,
+                            lerp(paletteAccent, Color.White, 0.45f)
+                        )
+                    )
+                )
+        )
+    }
+}
+
+@Composable
 private fun SolidExpressiveBottomChrome(
     currentTab: MainTab,
     playback: PlaybackSnapshot,
+    positionMsFlow: StateFlow<Long>,
     palette: ColorPalette,
     isDarkSurface: Boolean,
     onSelectTab: (MainTab) -> Unit,
@@ -608,50 +628,39 @@ private fun SolidExpressiveBottomChrome(
 
     val barBg = if (isDarkSurface) Color(0xFF141511) else Color(0xFFEEEAE0)
     val miniBg = if (isDarkSurface) {
-        lerp(Color(0xFF3E3428), coverPrimary, 0.24f)
+        lerp(Color(0xFF282B20), coverPrimary, 0.28f)
     } else {
         Color(0xFFE5DFD2)
     }
-    val playBtnBg = if (isDarkSurface) SonidoColors.SolidWarmPeach else Color(0xFF2E3323)
-    val playBtnInk = if (isDarkSurface) Color(0xFF1B1510) else Color.White
-    val activePillBg = if (isDarkSurface) Color(0xFF3A3429) else Color(0xFFD6DEC2)
+    val playBtnBg = if (isDarkSurface) SonidoColors.SolidOliveLime else Color(0xFF2E3323)
+    val playBtnInk = if (isDarkSurface) Color(0xFF15180E) else Color.White
+    val activePillBg = if (isDarkSurface) Color(0xFF333A22) else Color(0xFFD6DEC2)
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (track != null) {
-            val progress = if (playback.durationMs > 0u) {
-                (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
-            } else 0f
-
-            val miniShape = SquircleShape(22.dp)
+            val miniShape = CircleShape
+            val durationMs = playback.durationMs.toLong().coerceAtLeast(1L)
             Box(
                 modifier = Modifier
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
                     .fillMaxWidth()
-                    .shadow(12.dp, miniShape, ambientColor = Color(0x40000000))
+                    .shadow(14.dp, miniShape, ambientColor = Color(0x55000000))
                     .clip(miniShape)
                     .background(miniBg)
                     .clickable { onOpenNowPlaying() }
             ) {
                 Column {
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.5.dp),
-                        color = playBtnBg,
-                        trackColor = Color.Transparent
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(start = 8.dp, end = 10.dp, top = 7.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CoverArt(
                             coverUrl = track.coverUrl,
                             coverDataUrl = track.coverDataUrl,
-                            size = 42.dp,
-                            cornerRadius = 11.dp
+                            size = 44.dp,
+                            cornerRadius = 22.dp
                         )
                         Spacer(modifier = Modifier.width(11.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -665,7 +674,7 @@ private fun SolidExpressiveBottomChrome(
                             )
                             Text(
                                 text = track.artist,
-                                color = if (isDarkSurface) Color(0xFFD0C9BC) else Color(0xFF56594E),
+                                color = if (isDarkSurface) Color(0xFFCED2C4) else Color(0xFF56594E),
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -674,7 +683,7 @@ private fun SolidExpressiveBottomChrome(
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
-                                .clip(SquircleShape(12.dp))
+                                .clip(RoundedCornerShape(13.dp))
                                 .background(playBtnBg)
                                 .clickable { onTogglePlayPause() },
                             contentAlignment = Alignment.Center
@@ -688,16 +697,22 @@ private fun SolidExpressiveBottomChrome(
                         }
                         IconButton(
                             onClick = onNext,
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SkipNext,
                                 contentDescription = "Next",
                                 tint = if (isDarkSurface) Color.White else SonidoColors.InkDark,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
+                    MiniPlayerSolidProgressLine(
+                        positionMsFlow = positionMsFlow,
+                        durationMs = durationMs,
+                        barColor = playBtnBg,
+                        trackColor = Color.White.copy(alpha = 0.14f)
+                    )
                 }
             }
         }
@@ -752,4 +767,26 @@ private fun SolidExpressiveBottomChrome(
             }
         }
     }
+}
+
+@Composable
+private fun MiniPlayerSolidProgressLine(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    barColor: Color,
+    trackColor: Color
+) {
+    val posMs by positionMsFlow.collectAsState()
+    val progress = (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp)
+            .height(2.5.dp)
+            .clip(CircleShape),
+        color = barColor,
+        trackColor = trackColor
+    )
+    Spacer(modifier = Modifier.height(4.dp))
 }

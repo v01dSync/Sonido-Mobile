@@ -210,11 +210,11 @@ fun Modifier.sonidoLiquidGlass(
             shadow = { Shadow.Default },
             effects = {
                 val press = interaction?.pressProgress ?: 0f
-                colorControls(brightness = 0.04f, contrast = 1f, saturation = 1.15f)
-                blur((blurDp + 2f * press).dp.toPx())
+                colorControls(brightness = 0.03f, contrast = 1f, saturation = 1.12f)
+                blur(((blurDp * 0.68f).coerceIn(5f, 11f) + 1.5f * press).dp.toPx())
                 lens(
-                    refractionHeight = size.minDimension / 6f + 2.dp.toPx() * press,
-                    refractionAmount = size.minDimension / 2f,
+                    refractionHeight = size.minDimension / 6f + 1.5.dp.toPx() * press,
+                    refractionAmount = size.minDimension / 2.2f,
                     depthEffect = false,
                     chromaticAberration = false
                 )

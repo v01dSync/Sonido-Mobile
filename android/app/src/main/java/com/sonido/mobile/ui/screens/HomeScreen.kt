@@ -299,20 +299,26 @@ fun HomeScreen(
                                 .clip(CircleShape)
                                 .background(
                                     when {
+                                        isSolid && selected -> s.pillSelectedBg
+                                        isSolid -> s.pillBg
                                         selected && dark -> Color(0x36FFFFFF)
                                         selected -> SonidoColors.InkDark
                                         dark -> Color(0x16FFFFFF)
                                         else -> Color.White
                                     }
                                 )
-                                .border(
-                                    width = 0.85.dp,
-                                    color = when {
-                                        selected && dark -> Color(0x64FFFFFF)
-                                        dark -> Color(0x22FFFFFF)
-                                        else -> Color(0x1A000000)
-                                    },
-                                    shape = CircleShape
+                                .then(
+                                    if (!isSolid) {
+                                        Modifier.border(
+                                            width = 0.85.dp,
+                                            color = when {
+                                                selected && dark -> Color(0x64FFFFFF)
+                                                dark -> Color(0x22FFFFFF)
+                                                else -> Color(0x1A000000)
+                                            },
+                                            shape = CircleShape
+                                        )
+                                    } else Modifier
                                 )
                                 .clickable { selectedFilter = filter }
                                 .padding(horizontal = 14.dp),
@@ -320,7 +326,11 @@ fun HomeScreen(
                         ) {
                             Text(
                                 text = filter.label,
-                                color = if (selected && !dark) Color.White else s.ink,
+                                color = when {
+                                    isSolid && selected -> s.pillSelectedInk
+                                    selected && !dark -> Color.White
+                                    else -> s.ink
+                                },
                                 fontSize = 12.5.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
@@ -378,9 +388,7 @@ fun HomeScreen(
                                             .then(
                                                 if (!isSolid) {
                                                     Modifier.sonidoBubbleHighlight(isDark = dark, cornerRadius = 22.dp)
-                                                } else {
-                                                    Modifier.border(1.dp, s.border, tileShape)
-                                                }
+                                                } else Modifier
                                             )
                                             .clickable { onPlayFromList(allPicks, globalIdx) }
                                     ) {
@@ -481,9 +489,7 @@ fun HomeScreen(
                                         .then(
                                             if (!isSolid) {
                                                 Modifier.sonidoBubbleHighlight(isDark = dark, cornerRadius = 24.dp)
-                                            } else {
-                                                Modifier.border(1.dp, s.border, cardShape)
-                                            }
+                                            } else Modifier
                                         )
                                         .clickable { onPlayFromList(discoveryList, idx) }
                                 ) {
@@ -551,13 +557,13 @@ fun HomeScreen(
                                                 modifier = Modifier
                                                     .size(38.dp)
                                                     .clip(CircleShape)
-                                                    .background(if (isSolid) SonidoColors.SolidWarmPeach else topGlowAccent),
+                                                    .background(if (isSolid) SonidoColors.SolidOliveLime else topGlowAccent),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.PlayArrow,
                                                     contentDescription = "Play",
-                                                    tint = if (isSolid) Color(0xFF14161A) else Color.White,
+                                                    tint = if (isSolid) Color(0xFF13170A) else Color.White,
                                                     modifier = Modifier.size(21.dp)
                                                 )
                                             }
@@ -602,10 +608,10 @@ fun HomeScreen(
                                     coverDataUrl = item.coverDataUrl,
                                     size = 92.dp,
                                     cornerRadius = 46.dp,
-                                    modifier = Modifier.border(
-                                        width = if (!isSolid) 1.dp else 1.5.dp,
-                                        color = if (!isSolid) Color.White.copy(alpha = 0.28f) else s.border,
-                                        shape = CircleShape
+                                    modifier = Modifier.then(
+                                        if (!isSolid) {
+                                            Modifier.border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                        } else Modifier
                                     )
                                 )
                                 Text(
@@ -1088,11 +1094,21 @@ private fun QuickVaultChip(
         modifier = Modifier
             .height(36.dp)
             .clip(CircleShape)
-            .background(if (dark) Color(0x1EFFFFFF) else Color.White)
-            .border(
-                width = 0.85.dp,
-                color = if (!isSolid && dark) Color(0x36FFFFFF) else s.border,
-                shape = CircleShape
+            .background(
+                when {
+                    isSolid -> s.pillBg
+                    dark -> Color(0x1EFFFFFF)
+                    else -> Color.White
+                }
+            )
+            .then(
+                if (!isSolid) {
+                    Modifier.border(
+                        width = 0.85.dp,
+                        color = if (dark) Color(0x36FFFFFF) else s.border,
+                        shape = CircleShape
+                    )
+                } else Modifier
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp),

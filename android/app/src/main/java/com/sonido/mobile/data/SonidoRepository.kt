@@ -62,6 +62,12 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     private val _playback = MutableStateFlow(core.getPlaybackState())
     val playback: StateFlow<PlaybackSnapshot> = _playback.asStateFlow()
 
+    private val _playbackMeta = MutableStateFlow(core.getPlaybackState())
+    val playbackMeta: StateFlow<PlaybackSnapshot> = _playbackMeta.asStateFlow()
+
+    private val _positionMs = MutableStateFlow(core.getPlaybackState().positionMs.toLong())
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
     private val _audioFrame = MutableStateFlow<AudioFrame?>(null)
     val audioFrame: StateFlow<AudioFrame?> = _audioFrame.asStateFlow()
 
@@ -270,14 +276,14 @@ class SonidoRepository(context: Context) : SonidoEventListener {
             _statusMessage.value = "Loading ${track.title}..."
             runCatching { core.playTrack(track) }
                 .onSuccess { snap ->
-                    _playback.value = snap
+                    publishPlaybackState(snap)
                     _statusMessage.value = null
                     onServiceStateInvalidated?.invoke()
                     prefetchNextInQueue()
                 }
                 .onFailure { err ->
                     _statusMessage.value = err.message ?: "Playback failed"
-                    _playback.value = core.getPlaybackState()
+                    publishPlaybackState(core.getPlaybackState())
                     onServiceStateInvalidated?.invoke()
                 }
         }
@@ -287,7 +293,7 @@ class SonidoRepository(context: Context) : SonidoEventListener {
         scope.launch {
             runCatching { core.playFile(path) }
                 .onSuccess { snap ->
-                    _playback.value = snap
+                    publishPlaybackState(snap)
                     snap.currentTrack?.let { t ->
                         resetListenTracker(t.id)
                         if (_localTracks.value.none { it.id == t.id }) {
@@ -307,29 +313,29 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     }
 
     fun togglePlayPause() {
-        _playback.value = core.togglePlayPause()
+        publishPlaybackState(core.togglePlayPause())
         onServiceStateInvalidated?.invoke()
     }
 
     fun setPlaying(playing: Boolean) {
-        _playback.value = core.setPlaying(playing)
+        publishPlaybackState(core.setPlaying(playing))
         onServiceStateInvalidated?.invoke()
     }
 
     fun seekTo(positionMs: Long) {
         runCatching { core.seekTo(positionMs.coerceAtLeast(0L).toULong()) }
             .onSuccess { snap ->
-                _playback.value = snap
+                publishPlaybackState(snap)
                 onServiceStateInvalidated?.invoke()
             }
     }
 
     fun setVolume(volume: Float) {
-        _playback.value = core.setVolume(volume)
+        publishPlaybackState(core.setVolume(volume))
     }
 
     fun stop() {
-        _playback.value = core.stopPlayback()
+        publishPlaybackState(core.stopPlayback())
         onServiceStateInvalidated?.invoke()
     }
 
@@ -658,11 +664,27 @@ class SonidoRepository(context: Context) : SonidoEventListener {
         recordedListenForTrack = false
     }
 
+    private fun publishPlaybackState(snap: PlaybackSnapshot) {
+        _playback.value = snap
+        _positionMs.value = snap.positionMs.toLong()
+        val prev = _playbackMeta.value
+        val changed = prev.currentTrack?.id != snap.currentTrack?.id ||
+            prev.currentTrack?.title != snap.currentTrack?.title ||
+            prev.currentTrack?.coverUrl != snap.currentTrack?.coverUrl ||
+            prev.isPlaying != snap.isPlaying ||
+            prev.durationMs != snap.durationMs ||
+            prev.audioQuality != snap.audioQuality ||
+            prev.sampleRate != snap.sampleRate
+        if (changed) {
+            _playbackMeta.value = snap
+        }
+    }
+
     override fun onAudioFrame(frame: AudioFrame) {
         val now = System.currentTimeMillis()
         _audioFrame.value = frame
         val snap = core.getPlaybackState()
-        _playback.value = snap
+        publishPlaybackState(snap)
 
         val track = snap.currentTrack
         if (frame.isPlaying && track != null && track.id == lastListenedTrackId) {
@@ -679,7 +701,7 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     }
 
     override fun onPlaybackEnded() {
-        _playback.value = core.getPlaybackState()
+        publishPlaybackState(core.getPlaybackState())
         if (!nextTrack(isAuto = true)) {
             onServiceStateInvalidated?.invoke()
         }
@@ -687,7 +709,7 @@ class SonidoRepository(context: Context) : SonidoEventListener {
 
     override fun onPlaybackError(message: String) {
         _statusMessage.value = message
-        _playback.value = core.getPlaybackState()
+        publishPlaybackState(core.getPlaybackState())
         onServiceStateInvalidated?.invoke()
     }
 

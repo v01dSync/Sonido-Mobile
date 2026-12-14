@@ -9,7 +9,7 @@ The official Android mobile companion of **[Sonido](https://github.com/v01dSync/
 
 - **Dual Adaptive UI Modes (Settings → UI Style)**
   - **Liquid Glass *(Default)***: Real-time GPU `RenderEffect` refraction & optical lens distortion on Android 12+ (with translucent frosted fallback on older Android), fluid sliding navigation lens pill, stadium floating mini-player, full-bleed edge-to-edge Now Playing artwork, 3-wave harmonic contour scrubber, and blurred album-art Lyrics canvas.
-  - **Solid Expressive**: Material 3 Expressive matte tonal cards with saturated cover-derived palettes, full-bleed cover art melting into tonal backgrounds, vertical-bar pill scrubber, and tonal squircle transport buttons.
+  - **Solid Expressive**: Borderless olive-obsidian Material 3 Expressive tonal cards with vibrant chartreuse-lime (`#BFE854`) and cover-derived palettes, full-bleed cover art melting into tonal backgrounds, vertical-bar pill scrubber, and tonal squircle transport buttons.
   - **Dark & Light Themes**: Dark Mode enabled by default across all screens.
 - **Music Sources, DNS Resilience & Smart Offline Vault**
   - **YouTube Music & Spotify**: Account sign-in/sync (with automatic DoH `1.1.1.1` / `8.8.8.8` loopback bridge for restricted DNS environments), instant guest trending discovery feed on cold start, live debounced search, playlists, and **Auto-Add (`∞`)** endless radio.
@@ -17,7 +17,7 @@ The official Android mobile companion of **[Sonido](https://github.com/v01dSync/
 - **64-bit Parametric AutoEQ & Graphic EQ**
   - Built-in presets (`Flat`, `Harman`, `Warm`, `Vocal`, `V-Shape`), AutoEQ Parametric `.txt` profile import, 49-point Bezier frequency response curve graph, Bass Shelf, Tilt, and Auto-Preamp headroom protection.
 - **Synced Lyrics & Cinema Stage**
-  - Multi-provider lyrics resolution (`Auto`, `Apple TTML / BetterLyrics`, `LastWave`, `LyricsPlus`, `NetEase`, `LRCLIB`, `YouTube Music`), timing offset controls (`±0.25s`), tap-to-seek, pinned bottom playback scrubber, and **Romanize** mode (displays word-synced romanized lyrics on top with the original script small underneath).
+  - Multi-provider lyrics resolution (`Auto`, `Apple TTML / BetterLyrics`, `LastWave`, `LyricsPlus`, `NetEase`, `LRCLIB`, `YouTube Music`), 60fps interpolated active word-by-word glow sweep, soft edge-faded viewport that pauses on manual scroll, timing offset controls (`±0.25s`), tap-to-seek, pinned bottom playback scrubber, and **Romanize** mode (displays word-synced romanized lyrics on top with the original script small underneath).
   - **Cinema Stage**: 4 full-screen visualizers (`Constellation`, `Editorial`, `Messages`, `Code IDE`).
 - **Swipe Gestures**: Swipe up from Now Playing to open the **Up Next** queue drawer; swipe down to dismiss.
 
@@ -51,8 +51,8 @@ Every build bundles native libraries for both:
    ```powershell
    .\sonido-core\build-android.ps1 -Release
    ```
-3. Assemble the universal Android APK:
+3. Assemble universal Android APKs:
    ```powershell
-   gradle -p android assembleDebug --no-daemon
+   gradle -p android assembleDebug assembleRelease --no-daemon
    ```
-   Output APK: `android/app/build/outputs/apk/debug/app-debug.apk`
+   Outputs: `android/app/build/outputs/apk/debug/app-debug.apk` (and R8-minified release in `android/app/build/outputs/apk/release/`).

@@ -83,30 +83,13 @@ fun SonidoSurfaceCard(
             Brush.verticalGradient(listOf(top, bot))
         }
         dark -> {
-            val base = tint?.let { lerp(s.surface, it, 0.18f) } ?: s.surface
-            Brush.verticalGradient(listOf(base, lerp(base, Color(0xFF141510), 0.25f)))
-        }
-        else -> {
-            val base = tint?.let { lerp(s.surface, it, 0.12f) } ?: s.surface
+            val base = tint?.let { lerp(s.surface, it, 0.22f) } ?: s.surface
             Brush.verticalGradient(listOf(base, base))
         }
-    }
-
-    val borderBrush = when {
-        !isSolid && dark -> Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = if (highlighted) 0.44f else 0.26f),
-                Color.White.copy(alpha = 0.06f),
-                Color.White.copy(alpha = 0.16f)
-            )
-        )
-        !isSolid -> Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = 0.90f),
-                Color(0x18000000)
-            )
-        )
-        else -> Brush.verticalGradient(listOf(s.border, s.border))
+        else -> {
+            val base = tint?.let { lerp(s.surface, it, 0.14f) } ?: s.surface
+            Brush.verticalGradient(listOf(base, base))
+        }
     }
 
     var mod = modifier
@@ -124,7 +107,7 @@ fun SonidoSurfaceCard(
         .background(bgBrush)
         .then(
             if (!isSolid) Modifier.sonidoBubbleHighlight(dark, cornerRadius = cornerRadius) { 0.48f }
-            else Modifier.border(1.dp, borderBrush, shape)
+            else Modifier
         )
 
     if (onClick != null) {
@@ -232,29 +215,41 @@ fun SonidoSectionHeader(
         }
         if (onActionClick != null) {
             if (!actionLabel.isNullOrBlank()) {
+                val solidHeroCta = isSolid && actionLabel.contains("Play", ignoreCase = true)
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(
                             when {
-                                isSolid && dark -> Color(0xFF282B20)
+                                solidHeroCta && dark -> SonidoColors.SolidOliveLime
+                                solidHeroCta -> Color(0xFF2E3323)
+                                isSolid && dark -> Color(0xFF23281D)
                                 isSolid -> Color(0xFFE7E2D6)
                                 dark -> Color(0x22FFFFFF)
                                 else -> Color.White
                             }
                         )
-                        .border(
-                            width = if (!isSolid) 0.85.dp else 0.dp,
-                            color = if (dark) Color(0x38FFFFFF) else Color(0x1E000000),
-                            shape = CircleShape
+                        .then(
+                            if (!isSolid) {
+                                Modifier.border(
+                                    width = 0.85.dp,
+                                    color = if (dark) Color(0x38FFFFFF) else Color(0x1E000000),
+                                    shape = CircleShape
+                                )
+                            } else Modifier
                         )
                         .clickable(onClick = onActionClick)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 13.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(actionIcon, null, tint = s.ink, modifier = Modifier.size(14.dp))
-                    Text(actionLabel, color = s.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    val ctaInk = when {
+                        solidHeroCta && dark -> Color(0xFF13170A)
+                        solidHeroCta -> Color.White
+                        else -> s.ink
+                    }
+                    Icon(actionIcon, null, tint = ctaInk, modifier = Modifier.size(14.dp))
+                    Text(actionLabel, color = ctaInk, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             } else {
                 SonidoCircleButton(

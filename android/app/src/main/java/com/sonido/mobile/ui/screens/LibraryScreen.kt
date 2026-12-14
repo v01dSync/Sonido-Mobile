@@ -140,10 +140,14 @@ fun LibraryScreen(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(if (sortAlpha) s.pillSelectedBg else s.surfaceAlt)
-                        .border(
-                            width = if (!isSolid) 0.85.dp else 1.dp,
-                            color = if (dark && !isSolid) Color(0x36FFFFFF) else s.border,
-                            shape = CircleShape
+                        .then(
+                            if (!isSolid) {
+                                Modifier.border(
+                                    width = 0.85.dp,
+                                    color = if (dark) Color(0x36FFFFFF) else s.border,
+                                    shape = CircleShape
+                                )
+                            } else Modifier
                         )
                         .clickable { sortAlpha = !sortAlpha }
                         .padding(horizontal = 13.dp, vertical = 7.dp),
@@ -178,10 +182,14 @@ fun LibraryScreen(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(if (selected) s.pillSelectedBg else s.pillBg)
-                            .border(
-                                width = if (!isSolid && dark) 0.85.dp else 1.dp,
-                                color = if (selected) Color.Transparent else s.border,
-                                shape = CircleShape
+                            .then(
+                                if (!isSolid && !selected) {
+                                    Modifier.border(
+                                        width = 0.85.dp,
+                                        color = if (dark) Color(0x36FFFFFF) else s.border,
+                                        shape = CircleShape
+                                    )
+                                } else Modifier
                             )
                             .clickable { filter = entry }
                             .padding(horizontal = 16.dp, vertical = 8.dp)
