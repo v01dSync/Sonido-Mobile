@@ -608,14 +608,13 @@ private fun SonidoAppShell(
             enter = fadeIn(),
             exit = fadeOut()
         ) {
-            val cinemaPlayback by repo.playback.collectAsState()
-            val cinemaAudioFrame by repo.audioFrame.collectAsState()
             CinemaStageOverlay(
-                track = cinemaPlayback.currentTrack,
-                playback = cinemaPlayback,
+                track = playback.currentTrack,
+                playback = playback,
+                positionMsFlow = repo.positionMs,
+                audioFrameFlow = repo.audioFrame,
                 lyrics = lyrics,
                 palette = palette,
-                audioFrame = cinemaAudioFrame,
                 offsetMs = lyricsOffsetMs,
                 romanizeEnabled = romanizeLyrics,
                 onTogglePlayPause = { repo.togglePlayPause() },

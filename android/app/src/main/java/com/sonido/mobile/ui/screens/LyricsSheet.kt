@@ -2,6 +2,7 @@ package com.sonido.mobile.ui.screens
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +11,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -48,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -60,25 +63,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Shadow as UiShadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kyant.backdrop.Backdrop
 import com.sonido.mobile.data.UiStyle
 import com.sonido.mobile.ui.components.CoverArt
 import com.sonido.mobile.ui.components.formatDurationMs
@@ -95,8 +98,10 @@ import uniffi.sonido_core.ColorPalette
 import uniffi.sonido_core.LyricLine
 import uniffi.sonido_core.LyricsTrack
 import uniffi.sonido_core.TrackInfo
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.sin
 
 private data class DisplayLyricWord(
     val text: String,
@@ -210,7 +215,12 @@ fun LyricsSheet(
     val inactiveFontSp = when (lyricScaleStep) { 0 -> 20.sp; 2 -> 26.sp; else -> 23.sp }
 
     val lyricsBackdrop = rememberSonidoLayerBackdrop()
-    Box(modifier = Modifier.fillMaxSize()) {
+    // Solid opaque root ensures NowPlayingScreen never bleeds through or triggers dual-screen overdraw
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF07070A))
+    ) {
         val backdropColors = if (isSolid) {
             listOf(
                 lerp(Color(0xFF1A1E24), primary, 0.70f),
@@ -219,9 +229,9 @@ fun LyricsSheet(
             )
         } else {
             listOf(
-                lerp(Color(0xBA0A080C), primary, 0.46f),
-                lerp(Color(0xCC060508), primary, 0.30f),
-                Color(0xEC040406)
+                lerp(Color(0xB80A080C), primary, 0.44f),
+                lerp(Color(0xD4060508), primary, 0.28f),
+                Color(0xF0050507)
             )
         }
 
@@ -229,18 +239,19 @@ fun LyricsSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color(0xFF07070A))
                 .then(if (!isSolid) Modifier.sonidoGlassSource(lyricsBackdrop, null) else Modifier)
         ) {
             if (!isSolid) {
                 CoverArt(
                     coverUrl = track.coverUrl,
                     coverDataUrl = track.coverDataUrl,
-                    size = 720.dp,
+                    size = 360.dp,
                     cornerRadius = 0.dp,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(22.dp)
-                        .alpha(0.72f)
+                        .blur(18.dp)
+                        .alpha(0.62f)
                 )
             }
             Box(
@@ -418,14 +429,14 @@ fun LyricsSheet(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Sleek Frosted Glass Quick Action Pill Tray
+                // Sleek Frosted Glass Quick Action Pill Tray (single glass pass; chips inside stay lightweight)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
                             if (!isSolid) {
                                 Modifier
-                                    .sonidoLiquidGlass(backdrop = lyricsBackdrop, shape = CircleShape, interactive = false, blurDp = 14f, scrimAlpha = 0.24f, forceDark = true)
+                                    .sonidoLiquidGlass(backdrop = lyricsBackdrop, shape = CircleShape, interactive = false, blurDp = 10f, scrimAlpha = 0.24f, forceDark = true)
                                     .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
                             } else {
                                 Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
@@ -439,7 +450,6 @@ fun LyricsSheet(
                         LyricsCircleChip(
                             active = selectedProvider != "auto",
                             isSolid = isSolid,
-                            backdrop = lyricsBackdrop,
                             onClick = { providerMenuOpen = true }
                         ) {
                             Icon(Icons.Rounded.Public, "Lyrics provider", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -463,7 +473,6 @@ fun LyricsSheet(
                     LyricsCircleChip(
                         active = romanizeEnabled,
                         isSolid = isSolid,
-                        backdrop = lyricsBackdrop,
                         onClick = onToggleRomanize
                     ) {
                         Icon(Icons.Rounded.Translate, "Romanize", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -472,7 +481,6 @@ fun LyricsSheet(
                     LyricsCircleChip(
                         active = lyricScaleStep != 1,
                         isSolid = isSolid,
-                        backdrop = lyricsBackdrop,
                         onClick = { lyricScaleStep = (lyricScaleStep + 1) % 3 }
                     ) {
                         Icon(Icons.Rounded.FormatSize, "Text size", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -481,7 +489,6 @@ fun LyricsSheet(
                     LyricsCircleChip(
                         active = showOffsetStrip || offsetMs != 0L,
                         isSolid = isSolid,
-                        backdrop = lyricsBackdrop,
                         onClick = { showOffsetStrip = !showOffsetStrip }
                     ) {
                         Icon(Icons.Rounded.Schedule, "Sync offset", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -491,7 +498,6 @@ fun LyricsSheet(
                         active = true,
                         isSolid = isSolid,
                         highlightColor = if (isSolid) SonidoColors.SolidWarmPeach else accent,
-                        backdrop = lyricsBackdrop,
                         onClick = onOpenCinema
                     ) {
                         Icon(
@@ -632,25 +638,30 @@ private fun LyricsScrollingCanvas(
     onSeek: (Long) -> Unit
 ) {
     val rawPosMs by positionMsFlow.collectAsState()
-    var smoothPosMs by remember(trackId) { mutableLongStateOf(rawPosMs) }
+    // Store 60fps clock in state holder read ONLY in draw/layer phase + derived activeIdx -> 0 recompositions/sec
+    val smoothPosState = remember(trackId) { mutableLongStateOf(rawPosMs) }
 
     LaunchedEffect(rawPosMs, isPlaying, trackId) {
-        if (abs(rawPosMs - smoothPosMs) > 360L || !isPlaying) {
-            smoothPosMs = rawPosMs
+        if (abs(rawPosMs - smoothPosState.longValue) > 340L || !isPlaying) {
+            smoothPosState.longValue = rawPosMs
         }
         if (!isPlaying) return@LaunchedEffect
         val basePos = rawPosMs
         val startNs = withFrameNanos { it }
         while (isActive) {
             withFrameNanos { nowNs ->
-                smoothPosMs = basePos + (nowNs - startNs) / 1_000_000L
+                smoothPosState.longValue = basePos + (nowNs - startNs) / 1_000_000L
             }
         }
     }
 
-    val effPos = max(0L, smoothPosMs + 80L - offsetMs)
-    val activeIdx = remember(lines, effPos) {
-        findActiveLyricLineIndex(lines, effPos)
+    val effPosProvider = remember(offsetMs, trackId) {
+        { max(0L, smoothPosState.longValue + 80L - offsetMs) }
+    }
+    val activeIdx by remember(lines, offsetMs, trackId) {
+        derivedStateOf {
+            findActiveLyricLineIndex(lines, max(0L, smoothPosState.longValue + 80L - offsetMs))
+        }
     }
 
     val listState = rememberLazyListState()
@@ -663,10 +674,12 @@ private fun LyricsScrollingCanvas(
 
     LaunchedEffect(activeIdx) {
         if (activeIdx >= 0 && activeIdx < lines.size && System.currentTimeMillis() >= pauseAutoScrollUntilMs) {
+            val viewportH = listState.layoutInfo.viewportSize.height
+            val scrollOffset = if (viewportH > 0) -(viewportH * 0.24f).toInt() else -220
             runCatching {
                 listState.animateScrollToItem(
                     index = activeIdx,
-                    scrollOffset = -220
+                    scrollOffset = scrollOffset
                 )
             }
         }
@@ -674,121 +687,173 @@ private fun LyricsScrollingCanvas(
 
     val canSeek = syncMode == "word" || syncMode == "line"
     val lineGap = (activeFontSp.value * 0.78f).dp
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val activeWordStyle = remember(activeFontSp) {
+        TextStyle(
+            fontSize = activeFontSp,
+            lineHeight = activeFontSp * 1.24f,
+            fontWeight = FontWeight.Black
+        )
+    }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.11f to Color.Black,
-                        0.87f to Color.Black,
-                        1.0f to Color.Transparent
-                    ),
-                    blendMode = BlendMode.DstIn
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val maxWordWidthPx = with(density) {
+            (maxWidth - 56.dp).roundToPx().coerceAtLeast(120)
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 38.dp, bottom = 140.dp),
+            verticalArrangement = Arrangement.spacedBy(lineGap)
+        ) {
+            itemsIndexed(lines, key = { idx, line -> "${idx}_${line.startMs}" }) { idx, line ->
+                val isActive = idx == activeIdx
+                val isPast = activeIdx >= 0 && idx < activeIdx
+                val showRomanizedPrimary = romanizeEnabled && !line.romanized.isNullOrBlank()
+                val primaryText = if (showRomanizedPrimary) line.romanized!! else line.text
+                val secondaryOriginal = if (showRomanizedPrimary) line.text else null
+                val displayWords = remember(line, showRomanizedPrimary) {
+                    buildDisplayWords(line, showRomanizedPrimary)
+                }
+
+                val lineScale by animateFloatAsState(
+                    targetValue = if (isActive) 1.045f else 0.94f,
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 300f),
+                    label = "lyricLineScale"
                 )
-            },
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 44.dp),
-        verticalArrangement = Arrangement.spacedBy(lineGap)
-    ) {
-        itemsIndexed(lines, key = { idx, line -> "${idx}_${line.startMs}" }) { idx, line ->
-            val isActive = idx == activeIdx
-            val isPast = activeIdx >= 0 && idx < activeIdx
-            val showRomanizedPrimary = romanizeEnabled && !line.romanized.isNullOrBlank()
-            val primaryText = if (showRomanizedPrimary) line.romanized!! else line.text
-            val secondaryOriginal = if (showRomanizedPrimary) line.text else null
-            val displayWords = remember(line, showRomanizedPrimary) {
-                buildDisplayWords(line, showRomanizedPrimary)
-            }
+                val lineAlpha by animateFloatAsState(
+                    targetValue = when {
+                        isActive -> 1f
+                        isPast -> 0.44f
+                        else -> 0.28f
+                    },
+                    animationSpec = tween(durationMillis = 260),
+                    label = "lyricLineAlpha"
+                )
 
-            val lineScale by animateFloatAsState(
-                targetValue = if (isActive) 1.05f else 0.94f,
-                animationSpec = spring(dampingRatio = 0.76f, stiffness = 400f),
-                label = "lyricLineScale"
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        scaleX = lineScale
-                        scaleY = lineScale
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                    }
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = canSeek) {
-                        onSeek((line.startMs.toLong() + offsetMs).coerceAtLeast(0L))
-                    }
-                    .padding(vertical = 4.dp, horizontal = 4.dp)
-            ) {
-                if (isActive && displayWords.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        displayWords.forEach { w ->
-                            val wStart = w.startMs
-                            val wEnd = max(wStart + 50L, w.endMs)
-                            val frac = ((effPos - wStart).toFloat() / (wEnd - wStart).toFloat()).coerceIn(0f, 1f)
-                            val activeWord = effPos >= wStart && effPos < wEnd
-                            val wordColor = when {
-                                effPos >= wEnd -> Color.White
-                                effPos > wStart -> lerp(Color.White.copy(alpha = 0.40f), Color.White, 0.35f + 0.65f * frac)
-                                else -> Color.White.copy(alpha = 0.30f)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            scaleX = lineScale
+                            scaleY = lineScale
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        }
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = canSeek) {
+                            onSeek((line.startMs.toLong() + offsetMs).coerceAtLeast(0L))
+                        }
+                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                ) {
+                    if (isActive && displayWords.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            displayWords.forEach { w ->
+                                KaraokeWordToken(
+                                    text = w.text.trimEnd(),
+                                    startMs = w.startMs,
+                                    endMs = w.endMs,
+                                    effPosProvider = effPosProvider,
+                                    accent = accent,
+                                    textMeasurer = textMeasurer,
+                                    textStyle = activeWordStyle,
+                                    maxWidthPx = maxWordWidthPx
+                                )
                             }
-                            val liftPx = if (activeWord) -(2.5f * kotlin.math.sin(frac * Math.PI).toFloat()) else 0f
-                            val wScale = if (activeWord) 1.0f + 0.045f * kotlin.math.sin(frac * Math.PI).toFloat() else 1f
-                            Text(
-                                text = w.text.trimEnd(),
-                                color = wordColor,
-                                fontSize = activeFontSp,
-                                lineHeight = activeFontSp * 1.24f,
-                                fontWeight = FontWeight.Black,
-                                style = if (effPos >= wStart) {
-                                    TextStyle(shadow = UiShadow(color = accent.copy(alpha = 0.65f), blurRadius = 18f))
-                                } else {
-                                    TextStyle.Default
-                                },
-                                modifier = Modifier.graphicsLayer {
-                                    translationY = liftPx.dp.toPx()
-                                    scaleX = wScale
-                                    scaleY = wScale
-                                }
-                            )
                         }
+                    } else {
+                        Text(
+                            text = primaryText,
+                            color = Color.White.copy(alpha = if (isActive) 1f else lineAlpha),
+                            fontSize = if (isActive) activeFontSp else inactiveFontSp,
+                            lineHeight = (if (isActive) activeFontSp else inactiveFontSp) * 1.25f,
+                            fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold
+                        )
                     }
-                } else {
-                    Text(
-                        text = primaryText,
-                        color = when {
-                            isActive -> Color.White
-                            isPast -> Color.White.copy(alpha = 0.44f)
-                            else -> Color.White.copy(alpha = 0.28f)
-                        },
-                        fontSize = if (isActive) activeFontSp else inactiveFontSp,
-                        lineHeight = (if (isActive) activeFontSp else inactiveFontSp) * 1.25f,
-                        fontWeight = if (isActive) FontWeight.Black else FontWeight.ExtraBold,
-                        style = if (isActive) {
-                            TextStyle(shadow = UiShadow(color = accent.copy(alpha = 0.65f), blurRadius = 18f))
-                        } else {
-                            TextStyle.Default
-                        }
-                    )
-                }
 
-                if (!secondaryOriginal.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = secondaryOriginal,
-                        color = Color.White.copy(alpha = if (isActive) 0.72f else 0.36f),
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    if (!secondaryOriginal.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = secondaryOriginal,
+                            color = Color.White.copy(alpha = if (isActive) 0.72f else 0.36f),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KaraokeWordToken(
+    text: String,
+    startMs: Long,
+    endMs: Long,
+    effPosProvider: () -> Long,
+    accent: Color,
+    textMeasurer: TextMeasurer,
+    textStyle: TextStyle,
+    maxWidthPx: Int
+) {
+    if (text.isEmpty()) return
+    val layout = remember(text, textStyle, maxWidthPx) {
+        textMeasurer.measure(
+            text = text,
+            style = textStyle,
+            constraints = Constraints(maxWidth = maxWidthPx)
+        )
+    }
+    val density = LocalDensity.current
+    val widthDp = with(density) { layout.size.width.toDp() }
+    val heightDp = with(density) { layout.size.height.toDp() }
+    val safeEnd = max(startMs + 60L, endMs)
+    val span = (safeEnd - startMs).toFloat()
+    val sungColor = Color.White
+    val unsungColor = Color.White.copy(alpha = 0.34f)
+    val edgeGlowTint = remember(accent) { lerp(Color.White, accent, 0.16f) }
+
+    Canvas(
+        modifier = Modifier
+            .size(width = widthDp, height = heightDp)
+            .graphicsLayer {
+                val eff = effPosProvider()
+                if (eff >= startMs && eff < safeEnd) {
+                    val frac = ((eff - startMs).toFloat() / span).coerceIn(0f, 1f)
+                    val wave = sin(frac * PI).toFloat()
+                    translationY = -1.6.dp.toPx() * wave
+                    val s = 1.0f + 0.036f * wave
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+    ) {
+        val eff = effPosProvider()
+        when {
+            eff >= safeEnd -> drawText(layout, color = sungColor)
+            eff <= startMs -> drawText(layout, color = unsungColor)
+            else -> {
+                val frac = ((eff - startMs).toFloat() / span).coerceIn(0f, 1f)
+                val lead = (frac - 0.16f).coerceIn(0f, 1f)
+                val mid = frac.coerceIn(lead, 1f)
+                val trail = (frac + 0.18f).coerceIn(mid, 1f)
+                val brush = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0f to sungColor,
+                        lead to sungColor,
+                        mid to edgeGlowTint,
+                        trail to unsungColor,
+                        1f to unsungColor
+                    ),
+                    startX = 0f,
+                    endX = size.width.coerceAtLeast(1f)
+                )
+                drawText(layout, brush = brush)
             }
         }
     }
@@ -799,34 +864,24 @@ private fun LyricsCircleChip(
     active: Boolean,
     isSolid: Boolean,
     highlightColor: Color? = null,
-    backdrop: Backdrop? = null,
     onClick: () -> Unit,
     content: @Composable () -> Unit
 ) {
     val bg = when {
         highlightColor != null && isSolid -> highlightColor
-        highlightColor != null -> highlightColor.copy(alpha = 0.38f)
+        highlightColor != null -> highlightColor.copy(alpha = 0.42f)
         active -> Color.White.copy(alpha = 0.26f)
-        else -> Color.White.copy(alpha = 0.12f)
+        else -> Color.White.copy(alpha = 0.10f)
     }
     Box(
         modifier = Modifier
             .size(38.dp)
+            .clip(CircleShape)
+            .background(bg)
             .then(
-                if (!isSolid) {
-                    Modifier
-                        .sonidoLiquidGlass(
-                            backdrop = backdrop,
-                            shape = CircleShape,
-                            blurDp = 10f,
-                            scrimAlpha = if (active) 0.34f else 0.24f,
-                            tintColor = highlightColor?.copy(alpha = 0.24f),
-                            forceDark = true
-                        )
-                        .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
-                } else {
-                    Modifier.clip(CircleShape).background(bg)
-                }
+                if (!isSolid && (active || highlightColor != null)) {
+                    Modifier.border(0.75.dp, Color.White.copy(alpha = 0.36f), CircleShape)
+                } else Modifier
             )
             .clickable { onClick() },
         contentAlignment = Alignment.Center
