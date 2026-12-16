@@ -44,13 +44,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -513,24 +512,16 @@ private fun ConstellationStage(
         buildConstellationWordNodes(trackId, lines, romanizeEnabled)
     }
 
-    val rawPosMs by positionMsFlow.collectAsState()
-    var smoothPosMs by remember(trackId) { mutableLongStateOf(rawPosMs) }
-    LaunchedEffect(rawPosMs, isPlaying, trackId) {
-        if (abs(rawPosMs - smoothPosMs) > 360L || !isPlaying) {
-            smoothPosMs = rawPosMs
-        }
-        if (!isPlaying) return@LaunchedEffect
-        val basePos = rawPosMs
-        val startNs = withFrameNanos { it }
-        while (isActive) {
-            withFrameNanos { nowNs ->
-                smoothPosMs = basePos + (nowNs - startNs) / 1_000_000L
-            }
+    val smoothPosState = rememberSmoothPositionState(
+        positionMsFlow = positionMsFlow,
+        isPlaying = isPlaying,
+        trackId = trackId
+    )
+    val focusIdx by remember(nodes, offsetMs, trackId) {
+        derivedStateOf {
+            findActiveWordNodeIndex(nodes, max(0L, smoothPosState.longValue + 80L - offsetMs))
         }
     }
-
-    val effPos = max(0L, smoothPosMs + 80L - offsetMs)
-    val focusIdx = remember(nodes, effPos) { findActiveWordNodeIndex(nodes, effPos) }
     val densityPx = LocalDensity.current.density
     val targetCoordPx = (nodes.getOrNull(focusIdx)?.pos ?: Offset.Zero) * densityPx
     val camCenterPx by animateOffsetAsState(
@@ -543,6 +534,7 @@ private fun ConstellationStage(
         animationSpec = spring(dampingRatio = 0.80f, stiffness = 210f),
         label = "constellationFocus"
     )
+    val effPos = max(0L, smoothPosState.longValue + 80L - offsetMs)
     val audioFrame by audioFrameFlow.collectAsState()
     val beatPulse = (audioFrame?.beat ?: 0f).coerceIn(0f, 1f)
 
@@ -970,26 +962,16 @@ private fun EditorialStage(
     val secondaryWash = if (isSolid) SonidoColors.SolidOliveLime else lerp(Color(0xFF0E2A3A), rawAccent, 0.45f)
     val primaryWash = if (isSolid) lerp(Color(0xFF1F2716), rawPrimary, 0.30f) else lerp(Color(0xFF281214), rawPrimary, 0.55f)
 
-    val rawPosMs by positionMsFlow.collectAsState()
-    var smoothPosMs by remember(trackId) { mutableLongStateOf(rawPosMs) }
-    LaunchedEffect(rawPosMs, isPlaying, trackId) {
-        if (abs(rawPosMs - smoothPosMs) > 340L || !isPlaying) {
-            smoothPosMs = rawPosMs
-        }
-        if (!isPlaying) return@LaunchedEffect
-        val basePos = rawPosMs
-        val startNs = withFrameNanos { it }
-        while (isActive) {
-            withFrameNanos { nowNs ->
-                smoothPosMs = basePos + (nowNs - startNs) / 1_000_000L
-            }
+    val smoothPosState = rememberSmoothPositionState(
+        positionMsFlow = positionMsFlow,
+        isPlaying = isPlaying,
+        trackId = trackId
+    )
+    val activeIdx by remember(lines, offsetMs, trackId) {
+        derivedStateOf {
+            findActiveLyricLineIndex(lines, max(0L, smoothPosState.longValue + 80L - offsetMs))
         }
     }
-
-    val audioFrame by audioFrameFlow.collectAsState()
-    val beat = (audioFrame?.beat ?: 0f).coerceIn(0f, 1f)
-    val effPos = max(0L, smoothPosMs + 80L - offsetMs)
-    val activeIdx = remember(lines, effPos) { findActiveLyricLineIndex(lines, effPos) }
     val current = lines.getOrNull(activeIdx)
     val next = lines.getOrNull(activeIdx + 1)
 
@@ -1004,8 +986,10 @@ private fun EditorialStage(
         )
     }
 
-    val activeWordIdx = remember(editorialWords, effPos) {
-        findActiveWordTimeIndex(editorialWords, effPos)
+    val activeWordIdx by remember(editorialWords, offsetMs, trackId) {
+        derivedStateOf {
+            findActiveWordTimeIndex(editorialWords, max(0L, smoothPosState.longValue + 80L - offsetMs))
+        }
     }
     val visibleWords = remember(editorialWords, activeWordIdx) {
         if (activeWordIdx < 0) emptyList() else editorialWords.take(activeWordIdx + 1)
@@ -1016,35 +1000,13 @@ private fun EditorialStage(
             .fillMaxSize()
             .background(if (isSolid) Color(0xFF0E100C) else Color(0xFF06090F))
     ) {
-        // Atmospheric album-palette ambient radial wash (vibrant glass vs matte olive wash in Solid)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        primaryWash.copy(alpha = (if (isSolid) 0.24f else 0.44f) + beat * 0.08f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.22f, h * 0.34f),
-                    radius = w * 0.92f
-                ),
-                radius = w * 0.92f,
-                center = Offset(w * 0.22f, h * 0.34f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        secondaryWash.copy(alpha = (if (isSolid) 0.14f else 0.34f) + beat * 0.06f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.80f, h * 0.56f),
-                    radius = w * 0.88f
-                ),
-                radius = w * 0.88f,
-                center = Offset(w * 0.80f, h * 0.56f)
-            )
-        }
+        // Atmospheric album-palette ambient radial wash isolated from FlowRow word recomposition
+        EditorialAmbientWash(
+            audioFrameFlow = audioFrameFlow,
+            primaryWash = primaryWash,
+            secondaryWash = secondaryWash,
+            isSolid = isSolid
+        )
 
         Box(
             modifier = Modifier
@@ -1116,6 +1078,45 @@ private fun EditorialStage(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EditorialAmbientWash(
+    audioFrameFlow: StateFlow<AudioFrame?>,
+    primaryWash: Color,
+    secondaryWash: Color,
+    isSolid: Boolean
+) {
+    val audioFrame by audioFrameFlow.collectAsState()
+    val beat = (audioFrame?.beat ?: 0f).coerceIn(0f, 1f)
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    primaryWash.copy(alpha = (if (isSolid) 0.24f else 0.44f) + beat * 0.08f),
+                    Color.Transparent
+                ),
+                center = Offset(w * 0.22f, h * 0.34f),
+                radius = w * 0.92f
+            ),
+            radius = w * 0.92f,
+            center = Offset(w * 0.22f, h * 0.34f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    secondaryWash.copy(alpha = (if (isSolid) 0.14f else 0.34f) + beat * 0.06f),
+                    Color.Transparent
+                ),
+                center = Offset(w * 0.80f, h * 0.56f),
+                radius = w * 0.88f
+            ),
+            radius = w * 0.88f,
+            center = Offset(w * 0.80f, h * 0.56f)
+        )
     }
 }
 

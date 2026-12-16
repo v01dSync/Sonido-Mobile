@@ -6,6 +6,9 @@ sonido-core/.cargo/
 **/*.rs.bk
 
 # Android / Gradle
+.gradle/
+build/
+local.properties
 android/.gradle/
 android/.kotlin/
 android/local.properties
@@ -15,18 +18,27 @@ android/*/.cxx/
 android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
 dist/
+captures/
 *.apk
 *.aab
 *.ap_
 *.dex
+*.idsig
 *.jks
 *.keystore
 *.hprof
+*.trace
+*.profraw
+*.profdata
+SHA256SUMS.txt
+RELEASE_NOTES.md
 
 # IDE / OS / Logs
 .idea/
 .vscode/
 *.iml
 *.log
+*.tmp
+*.bak
 .DS_Store
 Thumbs.db

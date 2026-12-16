@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -145,11 +146,14 @@ fun NowPlayingScreen(
     audioFrameFlow: StateFlow<AudioFrame?>,
     palette: ColorPalette,
     lyrics: LyricsTrack?,
+    lyricsOffsetMs: Long = 0L,
+    romanizeLyrics: Boolean = false,
     eqState: EqStateResponse,
     isLiked: Boolean,
     shuffleEnabled: Boolean,
     repeatMode: RepeatMode,
     autoAddEnabled: Boolean,
+    isForeground: Boolean = true,
     queueLabel: String,
     onCollapse: () -> Unit,
     onOpenMenu: (TrackInfo) -> Unit,
@@ -175,10 +179,13 @@ fun NowPlayingScreen(
             positionMsFlow = positionMsFlow,
             palette = palette,
             lyrics = lyrics,
+            lyricsOffsetMs = lyricsOffsetMs,
+            romanizeLyrics = romanizeLyrics,
             isLiked = isLiked,
             shuffleEnabled = shuffleEnabled,
             repeatMode = repeatMode,
             autoAddEnabled = autoAddEnabled,
+            isForeground = isForeground,
             queueLabel = queueLabel,
             onCollapse = onCollapse,
             onOpenMenu = onOpenMenu,
@@ -202,10 +209,13 @@ fun NowPlayingScreen(
             audioFrameFlow = audioFrameFlow,
             palette = palette,
             lyrics = lyrics,
+            lyricsOffsetMs = lyricsOffsetMs,
+            romanizeLyrics = romanizeLyrics,
             isLiked = isLiked,
             shuffleEnabled = shuffleEnabled,
             repeatMode = repeatMode,
             autoAddEnabled = autoAddEnabled,
+            isForeground = isForeground,
             queueLabel = queueLabel,
             onCollapse = onCollapse,
             onOpenMenu = onOpenMenu,
@@ -247,10 +257,13 @@ private fun GlassNowPlayingContent(
     audioFrameFlow: StateFlow<AudioFrame?>,
     palette: ColorPalette,
     lyrics: LyricsTrack?,
+    lyricsOffsetMs: Long = 0L,
+    romanizeLyrics: Boolean = false,
     isLiked: Boolean,
     shuffleEnabled: Boolean,
     repeatMode: RepeatMode,
     autoAddEnabled: Boolean,
+    isForeground: Boolean = true,
     queueLabel: String,
     onCollapse: () -> Unit,
     onOpenMenu: (TrackInfo) -> Unit,
@@ -436,9 +449,15 @@ private fun GlassNowPlayingContent(
                         )
                     } else {
                         InlineLyricsPeekCard(
-                            lyricsLines = lyricsLines,
+                            trackId = track.id,
+                            lyrics = lyrics,
                             positionMsFlow = positionMsFlow,
+                            isPlaying = playback.isPlaying && isForeground,
+                            offsetMs = lyricsOffsetMs,
+                            romanizeEnabled = romanizeLyrics,
+                            accentColor = coverAccent,
                             npBackdrop = npBackdrop,
+                            isSolid = false,
                             onClosePeek = { inlineLyricsPeek = false },
                             onOpenLyrics = onOpenLyrics
                         )
@@ -501,6 +520,7 @@ private fun GlassNowPlayingContent(
                     positionMsFlow = positionMsFlow,
                     durationMs = durationMs,
                     isPlaying = playback.isPlaying,
+                    isForeground = isForeground,
                     audioFrameFlow = audioFrameFlow,
                     accentColor = coverAccent,
                     onSeek = onSeek
@@ -683,10 +703,13 @@ private fun SolidNowPlayingContent(
     positionMsFlow: StateFlow<Long>,
     palette: ColorPalette,
     lyrics: LyricsTrack?,
+    lyricsOffsetMs: Long = 0L,
+    romanizeLyrics: Boolean = false,
     isLiked: Boolean,
     shuffleEnabled: Boolean,
     repeatMode: RepeatMode,
     autoAddEnabled: Boolean,
+    isForeground: Boolean = true,
     queueLabel: String,
     onCollapse: () -> Unit,
     onOpenMenu: (TrackInfo) -> Unit,
@@ -715,6 +738,8 @@ private fun SolidNowPlayingContent(
     val deckTileBg = enrichCoverColor(rawPrimary, targetSat = 0.58f, targetLightness = 0.24f)
 
     val durationMs = playback.durationMs.toLong().coerceAtLeast(1L)
+    val lyricsLines = lyrics?.lines ?: emptyList()
+    var inlineLyricsPeek by remember(track.id) { mutableStateOf(false) }
 
     var swipeAccum by remember { mutableFloatStateOf(0f) }
 
@@ -832,7 +857,7 @@ private fun SolidNowPlayingContent(
                 }
             }
 
-            // Open hero tap zone over full-bleed cover art
+            // Open hero tap zone over full-bleed cover art (tap to toggle Inline Synced Lyrics Peek!)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -840,8 +865,33 @@ private fun SolidNowPlayingContent(
                     .clickable(
                         indication = null,
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                    ) { onOpenLyrics() }
-            )
+                    ) {
+                        if (lyricsLines.isNotEmpty()) inlineLyricsPeek = !inlineLyricsPeek else onOpenLyrics()
+                    },
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                AnimatedContent(
+                    targetState = inlineLyricsPeek && lyricsLines.isNotEmpty(),
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "solidHeroLyricsToggle"
+                ) { showPeek ->
+                    if (showPeek) {
+                        InlineLyricsPeekCard(
+                            trackId = track.id,
+                            lyrics = lyrics,
+                            positionMsFlow = positionMsFlow,
+                            isPlaying = playback.isPlaying && isForeground,
+                            offsetMs = lyricsOffsetMs,
+                            romanizeEnabled = romanizeLyrics,
+                            accentColor = primarySquircleBg,
+                            npBackdrop = null,
+                            isSolid = true,
+                            onClosePeek = { inlineLyricsPeek = false },
+                            onOpenLyrics = onOpenLyrics
+                        )
+                    }
+                }
+            }
 
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -910,6 +960,7 @@ private fun SolidNowPlayingContent(
             SolidProgressSection(
                 positionMsFlow = positionMsFlow,
                 durationMs = durationMs,
+                isForeground = isForeground,
                 trackUnfilledColor = Color.White.copy(alpha = 0.24f),
                 onSeek = onSeek
             )
@@ -1491,16 +1542,19 @@ private fun ActiveFloatingLyricText(
 
 @Composable
 private fun InlineLyricsPeekCard(
-    lyricsLines: List<LyricLine>,
+    trackId: String,
+    lyrics: LyricsTrack?,
     positionMsFlow: StateFlow<Long>,
-    npBackdrop: Backdrop,
+    isPlaying: Boolean,
+    offsetMs: Long,
+    romanizeEnabled: Boolean,
+    accentColor: Color,
+    npBackdrop: Backdrop?,
+    isSolid: Boolean,
     onClosePeek: () -> Unit,
     onOpenLyrics: () -> Unit
 ) {
-    val posMs by positionMsFlow.collectAsState()
-    val activeIdx = remember(lyricsLines, posMs) {
-        findActiveLyricLineIndex(lyricsLines, posMs)
-    }
+    val lyricsLines = lyrics?.lines ?: emptyList()
     val peekShape = SquircleShape(28.dp)
     Box(
         modifier = Modifier
@@ -1508,59 +1562,46 @@ private fun InlineLyricsPeekCard(
             .fillMaxWidth()
             .aspectRatio(1.12f)
             .padding(bottom = 8.dp)
-            .sonidoLiquidGlass(
-                backdrop = npBackdrop,
-                shape = peekShape,
-                interactive = true,
-                pressedScale = 0.99f,
-                blurDp = 12f,
-                scrimAlpha = 0.50f,
-                forceDark = true
+            .then(
+                if (!isSolid && npBackdrop != null) {
+                    Modifier
+                        .sonidoLiquidGlass(
+                            backdrop = npBackdrop,
+                            shape = peekShape,
+                            interactive = true,
+                            pressedScale = 0.99f,
+                            blurDp = 12f,
+                            scrimAlpha = 0.50f,
+                            forceDark = true
+                        )
+                        .sonidoBubbleHighlight(isDark = true, cornerRadius = 28.dp)
+                } else {
+                    Modifier
+                        .clip(peekShape)
+                        .background(Color(0xDC12140F))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), peekShape)
+                }
             )
-            .sonidoBubbleHighlight(isDark = true, cornerRadius = 28.dp)
             .clickable { onClosePeek() }
-            .padding(18.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        val currentIdx = activeIdx.coerceAtLeast(0)
-        val prevLine = lyricsLines.getOrNull(currentIdx - 1)
-        val activeLine = lyricsLines.getOrNull(currentIdx)
-        val nextLine = lyricsLines.getOrNull(currentIdx + 1)
-        Column(
-            modifier = Modifier.align(Alignment.Center),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            prevLine?.let {
-                Text(
-                    text = it.romanized?.takeIf { r -> r.isNotBlank() } ?: it.text,
-                    color = Color.White.copy(alpha = 0.40f),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            activeLine?.let {
-                Text(
-                    text = it.romanized?.takeIf { r -> r.isNotBlank() } ?: it.text,
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    lineHeight = 27.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            nextLine?.let {
-                Text(
-                    text = it.romanized?.takeIf { r -> r.isNotBlank() } ?: it.text,
-                    color = Color.White.copy(alpha = 0.56f),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
+        LyricsScrollingCanvas(
+            trackId = trackId,
+            lines = lyricsLines,
+            syncMode = lyrics?.syncMode,
+            positionMsFlow = positionMsFlow,
+            isPlaying = isPlaying,
+            offsetMs = offsetMs,
+            romanizeEnabled = romanizeEnabled,
+            activeFontSp = 19.sp,
+            inactiveFontSp = 16.sp,
+            accent = accentColor,
+            contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 16.dp, bottom = 46.dp),
+            targetTopFraction = 0.28f,
+            canSeekOverride = false,
+            onLineTapFallback = onClosePeek,
+            onSeek = {}
+        )
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -1583,10 +1624,15 @@ private fun GlassWaveProgressSection(
     positionMsFlow: StateFlow<Long>,
     durationMs: Long,
     isPlaying: Boolean,
+    isForeground: Boolean,
     audioFrameFlow: StateFlow<AudioFrame?>,
     accentColor: Color,
     onSeek: (Long) -> Unit
 ) {
+    if (!isForeground) {
+        Spacer(modifier = Modifier.height(48.dp))
+        return
+    }
     val rawPosMs by positionMsFlow.collectAsState()
     val posMs = rawPosMs.coerceIn(0L, durationMs)
     val progress = (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -1619,9 +1665,14 @@ private fun GlassWaveProgressSection(
 private fun SolidProgressSection(
     positionMsFlow: StateFlow<Long>,
     durationMs: Long,
+    isForeground: Boolean,
     trackUnfilledColor: Color,
     onSeek: (Long) -> Unit
 ) {
+    if (!isForeground) {
+        Spacer(modifier = Modifier.height(46.dp))
+        return
+    }
     val rawPosMs by positionMsFlow.collectAsState()
     val posMs = rawPosMs.coerceIn(0L, durationMs)
     val progress = (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)

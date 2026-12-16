@@ -5,9 +5,15 @@
 
 The official Android mobile companion of **[Sonido](https://github.com/v01dSync/Sonido)**, built with **Kotlin (Jetpack Compose + Media3)** and a shared **Rust audio, DSP, streaming & lyrics core (`sonido-core`)** bridged via **UniFFI**.
 
+## Download (Beta Releases)
+
+Prebuilt universal Android APKs (`arm64-v8a` + `x86_64`) are published on the **[GitHub Releases](https://github.com/v01dSync/Sonido-Mobile/releases)** page:
+- **Recommended:** `Sonido-Mobile-<tag>-universal-release*.apk` (R8-minified & stripped Rust `.so` release build)
+- **Debug:** `Sonido-Mobile-<tag>-universal-debug.apk`
+
 ## Features
 
-- **Dual Adaptive UI Modes (Settings → UI Style)**
+- **Dual Adaptive UI Modes (`Settings → UI Style`)**
   - **Liquid Glass *(Default)***: Real-time GPU `RenderEffect` refraction & optical lens distortion on Android 12+ (with translucent frosted fallback on older Android), fluid sliding navigation lens pill, stadium floating mini-player, full-bleed edge-to-edge Now Playing artwork, 3-wave harmonic contour scrubber, and blurred album-art Lyrics canvas.
   - **Solid Expressive**: Borderless olive-obsidian Material 3 Expressive tonal cards with vibrant chartreuse-lime (`#BFE854`) and cover-derived palettes, full-bleed cover art melting into tonal backgrounds, vertical-bar pill scrubber, and tonal squircle transport buttons.
   - **Dark & Light Themes**: Dark Mode enabled by default across all screens.
@@ -17,7 +23,9 @@ The official Android mobile companion of **[Sonido](https://github.com/v01dSync/
 - **64-bit Parametric AutoEQ & Graphic EQ**
   - Built-in presets (`Flat`, `Harman`, `Warm`, `Vocal`, `V-Shape`), AutoEQ Parametric `.txt` profile import, 49-point Bezier frequency response curve graph, Bass Shelf, Tilt, and Auto-Preamp headroom protection.
 - **Synced Lyrics & Cinema Stage**
-  - Multi-provider lyrics resolution (`Auto`, `Apple TTML / BetterLyrics`, `LastWave`, `LyricsPlus`, `NetEase`, `LRCLIB`, `YouTube Music`), 60fps interpolated active word-by-word glow sweep, soft edge-faded viewport that pauses on manual scroll, timing offset controls (`±0.25s`), tap-to-seek, pinned bottom playback scrubber, and **Romanize** mode (displays word-synced romanized lyrics on top with the original script small underneath).
+  - Multi-provider lyrics resolution (`Auto`, `Apple TTML / BetterLyrics`, `LastWave`, `LyricsPlus`, `NetEase`, `LRCLIB`, `YouTube Music`).
+  - Smooth 60fps interpolated active word-by-word sweep with soft white bloom, gentle active-word float & sway, depth-of-field blur on inactive lines, animated `• • •` interlude dots, seamless transparent edge fade, timing offset controls (`±0.25s`), tap-to-seek, pinned bottom playback scrubber, and **Romanize** mode (word-synced romanized lyrics with original script underneath).
+  - **Cover-Page Inline Lyrics Peek**: Tap the Now Playing cover art in either Liquid Glass or Solid Expressive mode to preview live synced lyrics directly on the cover.
   - **Cinema Stage**: 4 full-screen visualizers (`Constellation`, `Editorial`, `Messages`, `Code IDE`).
 - **Swipe Gestures**: Swipe up from Now Playing to open the **Up Next** queue drawer; swipe down to dismiss.
 
@@ -55,4 +63,13 @@ Every build bundles native libraries for both:
    ```powershell
    gradle -p android assembleDebug assembleRelease --no-daemon
    ```
-   Outputs: `android/app/build/outputs/apk/debug/app-debug.apk` (and R8-minified release in `android/app/build/outputs/apk/release/`).
+   Outputs: `android/app/build/outputs/apk/debug/app-debug.apk` and `android/app/build/outputs/apk/release/app-release-unsigned.apk` (sign with `apksigner` to produce `app-release-signed.apk`).
+
+## Automated Releases (Tags & CI)
+
+GitHub Actions ([build-apk.yml](.github/workflows/build-apk.yml)) automatically runs `cargo test`, builds universal `arm64-v8a` + `x86_64` Debug & Release APKs, generates `SHA256SUMS.txt`, extracts the full **Features** list from this `README.md`, and publishes directly to **GitHub Releases**:
+
+- **Automatic Beta Releases on Push (`main` / `master`):**
+  Every push from your IDE's Source Control automatically reads `versionName` from `android/app/build.gradle.kts` (`0.1.1`) and creates the next sequential Beta tag (`v0.1.1-beta.1`, `v0.1.1-beta.2`, ...) in **Releases** — no manual tagging needed.
+- **Stable or Custom Releases:**
+  Push a tag directly (`git tag v0.2.0 && git push origin v0.2.0`) or run **Build & Publish Android APK** via `workflow_dispatch` with a `release_tag` (e.g., `v0.2.0`).
