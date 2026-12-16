@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional release tag (e.g. v0.1.1-beta.1 or v0.2.0). Leave empty to auto-tag the next Beta from build.gradle.kts versionName."
+        description: "Optional release tag (e.g. v0.1.1 or v0.2.0). Leave empty to auto-tag the next vX.Y.Z release."
         required: false
         default: ""
         type: string
@@ -47,43 +47,44 @@ jobs:
             [[ "$RAW_TAG" != v* ]] && RAW_TAG="v$RAW_TAG"
           else
             BASE_VER=$(grep -E 'versionName\s*=' android/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' | tr -d '[:space:]')
-            [ -z "$BASE_VER" ] && BASE_VER="0.1.0"
             BASE_VER="${BASE_VER#v}"
+            [[ "$BASE_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || BASE_VER="0.1.0"
 
-            MAX_BETA=0
-            MATCHING_TAG=""
-            while IFS= read -r t; do
-              [ -z "$t" ] && continue
-              SUFFIX="${t#v${BASE_VER}-beta.}"
-              if [[ "$SUFFIX" =~ ^[0-9]+$ ]]; then
-                if [ "$SUFFIX" -gt "$MAX_BETA" ]; then
-                  MAX_BETA="$SUFFIX"
-                fi
-                TAG_SHA=$(git rev-parse "${t}^{commit}" 2>/dev/null || true)
-                if [ "$TAG_SHA" = "${{ github.sha }}" ]; then
-                  MATCHING_TAG="$t"
-                fi
-              fi
-            done < <(git tag -l "v${BASE_VER}-beta.*")
-
+            MATCHING_TAG=$(git tag --points-at "${{ github.sha }}" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
             if [ -n "$MATCHING_TAG" ]; then
               RAW_TAG="$MATCHING_TAG"
             else
-              NEXT_BETA=$((MAX_BETA + 1))
-              RAW_TAG="v${BASE_VER}-beta.${NEXT_BETA}"
+              HIGHEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+              if [ -z "$HIGHEST_TAG" ]; then
+                RAW_TAG="v${BASE_VER}"
+              else
+                HIGHEST_VER="${HIGHEST_TAG#v}"
+                TOP_VER=$(printf '%s\n%s\n' "$BASE_VER" "$HIGHEST_VER" | sort -V | tail -n 1)
+                if [ "$BASE_VER" != "$HIGHEST_VER" ] && [ "$TOP_VER" = "$BASE_VER" ]; then
+                  RAW_TAG="v${BASE_VER}"
+                else
+                  IFS='.' read -r MAJ MIN PAT <<< "$HIGHEST_VER"
+                  RAW_TAG="v${MAJ}.${MIN}.$((PAT + 1))"
+                fi
+              fi
             fi
+          fi
+
+          IS_BETA="false"
+          if head -n 1 README.md | grep -qi "beta"; then
+            IS_BETA="true"
           fi
 
           LOWER_TAG="${RAW_TAG,,}"
           if [[ "$LOWER_TAG" == *"-alpha"* ]]; then
             IS_PRERELEASE="true"
             RELEASE_NAME="Sonido Mobile ${RAW_TAG} (Alpha)"
-          elif [[ "$LOWER_TAG" == *"-beta"* ]]; then
-            IS_PRERELEASE="true"
-            RELEASE_NAME="Sonido Mobile ${RAW_TAG} (Beta)"
           elif [[ "$LOWER_TAG" == *"-rc"* ]]; then
             IS_PRERELEASE="true"
             RELEASE_NAME="Sonido Mobile ${RAW_TAG} (RC)"
+          elif [[ "$LOWER_TAG" == *"-beta"* ]] || [[ "$IS_BETA" == "true" ]]; then
+            IS_PRERELEASE="false"
+            RELEASE_NAME="Sonido Mobile ${RAW_TAG} (Beta)"
           else
             IS_PRERELEASE="false"
             RELEASE_NAME="Sonido Mobile ${RAW_TAG}"
@@ -92,6 +93,7 @@ jobs:
           echo "release_tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
           echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "is_beta=${IS_BETA}" >> "$GITHUB_OUTPUT"
           echo "version_label=${RAW_TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release: tag=${RAW_TAG}, name=${RELEASE_NAME}, prerelease=${IS_PRERELEASE}"
 
@@ -186,19 +188,26 @@ jobs:
                 "$RELEASE_APK"
               rm -f release.keystore
             else
-              if [ -f "$HOME/.android/debug.keystore" ]; then
-                RELEASE_OUT="dist/Sonido-Mobile-${VERSION_LABEL}-universal-release-debugsigned.apk"
-                "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
-                  --ks "$HOME/.android/debug.keystore" \
-                  --ks-key-alias androiddebugkey \
-                  --ks-pass pass:android \
-                  --key-pass pass:android \
-                  --out "$RELEASE_OUT" \
-                  "$RELEASE_APK"
-              else
-                RELEASE_OUT="dist/Sonido-Mobile-${VERSION_LABEL}-universal-release-unsigned.apk"
-                cp "$RELEASE_APK" "$RELEASE_OUT"
+              if [ ! -f "$HOME/.android/debug.keystore" ]; then
+                mkdir -p "$HOME/.android"
+                keytool -genkeypair -v \
+                  -keystore "$HOME/.android/debug.keystore" \
+                  -storepass android \
+                  -alias androiddebugkey \
+                  -keypass android \
+                  -keyalg RSA \
+                  -keysize 2048 \
+                  -validity 10000 \
+                  -dname "CN=Android Debug,O=Android,C=US"
               fi
+              RELEASE_OUT="dist/Sonido-Mobile-${VERSION_LABEL}-universal-release-debugsigned.apk"
+              "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+                --ks "$HOME/.android/debug.keystore" \
+                --ks-key-alias androiddebugkey \
+                --ks-pass pass:android \
+                --key-pass pass:android \
+                --out "$RELEASE_OUT" \
+                "$RELEASE_APK"
             fi
           fi
 
@@ -217,11 +226,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          IS_BETA: ${{ steps.meta.outputs.is_beta }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           VERSION_LABEL: ${{ steps.meta.outputs.version_label }}
         run: |
           {
-            if [ "$IS_PRERELEASE" = "true" ]; then
+            if [[ "$RELEASE_TAG" == *"-beta"* ]] || [ "$IS_BETA" = "true" ] || [ "$IS_PRERELEASE" = "true" ]; then
               echo "> **Beta Release (\`${RELEASE_TAG}\`)** — Universal Android build for \`arm64-v8a\` (phones/tablets) and \`x86_64\` (emulators)."
               echo ""
             else

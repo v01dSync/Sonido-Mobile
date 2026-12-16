@@ -69,7 +69,7 @@ Every build bundles native libraries for both:
 
 GitHub Actions ([build-apk.yml](.github/workflows/build-apk.yml)) automatically runs `cargo test`, builds universal `arm64-v8a` + `x86_64` Debug & Release APKs, generates `SHA256SUMS.txt`, extracts the full **Features** list from this `README.md`, and publishes directly to **GitHub Releases**:
 
-- **Automatic Beta Releases on Push (`main` / `master`):**
-  Every push from your IDE's Source Control automatically reads `versionName` from `android/app/build.gradle.kts` (`0.1.1`) and creates the next sequential Beta tag (`v0.1.1-beta.1`, `v0.1.1-beta.2`, ...) in **Releases** — no manual tagging needed.
-- **Stable or Custom Releases:**
+- **Automatic Releases on Push (`main` / `master`):**
+  Every push from your IDE's Source Control automatically reads `versionName` from `android/app/build.gradle.kts` (`0.1.1`) and creates clean sequential tags (`v0.1.1`, `v0.1.2`, `v0.1.3`, ...) in **Releases** — no manual tagging needed.
+- **Custom Releases:**
   Push a tag directly (`git tag v0.2.0 && git push origin v0.2.0`) or run **Build & Publish Android APK** via `workflow_dispatch` with a `release_tag` (e.g., `v0.2.0`).
