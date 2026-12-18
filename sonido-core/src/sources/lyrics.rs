@@ -219,28 +219,119 @@ impl LyricsCacheManager {
         self.cache_dir.join(format!("{trimmed}_{hash:016x}_v6.json"))
     }
 
-    pub fn load_cached(&self, track: &TrackInfo) -> Option<LyricsTrack> {
-        let path = self.key_path(track);
-        let _guard = self.io_lock.lock().ok()?;
+    fn fallback_key_path(&self, track: &TrackInfo) -> Option<PathBuf> {
+        let title = track
+            .title
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let artist = track
+            .artist
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if title.is_empty() || artist.is_empty() {
+            return None;
+        }
+        let norm_key = format!("nt:{artist}::{title}");
+        let hash = fnv1a_64(norm_key.as_bytes());
+        Some(self.cache_dir.join(format!("nt_{hash:016x}_v6.json")))
+    }
+
+    fn read_cached_file(path: &PathBuf, track_id: &str) -> Option<LyricsTrack> {
         let data = fs::read(path).ok()?;
         let mut parsed: LyricsTrack = serde_json::from_slice(&data).ok()?;
-        parsed.track_id = track.id.clone();
+        parsed.track_id = track_id.to_string();
         if parsed.sync_mode == "none" && parsed.lines.is_empty() {
             return None;
         }
         Some(parsed)
     }
 
-    pub fn save_cached(&self, track: &TrackInfo, lyrics: &LyricsTrack) {
-        if lyrics.lines.is_empty() {
-            return;
+    pub fn load_cached(&self, track: &TrackInfo) -> Option<LyricsTrack> {
+        let primary = self.key_path(track);
+        let fallback = self.fallback_key_path(track);
+        let _guard = self.io_lock.lock().ok()?;
+        if let Some(parsed) = Self::read_cached_file(&primary, &track.id) {
+            return Some(parsed);
         }
-        let path = self.key_path(track);
-        if let Ok(_guard) = self.io_lock.lock() {
-            if let Ok(json_bytes) = serde_json::to_vec(lyrics) {
-                let _ = fs::write(path, json_bytes);
+        if let Some(ref fb) = fallback {
+            if let Some(parsed) = Self::read_cached_file(fb, &track.id) {
+                return Some(parsed);
             }
         }
+        None
+    }
+
+    pub fn cached_sync_mode(&self, track: &TrackInfo) -> Option<String> {
+        self.load_cached(track)
+            .filter(|l| !l.lines.is_empty() && l.sync_mode != "none")
+            .map(|l| l.sync_mode)
+    }
+
+    pub fn save_cached(&self, track: &TrackInfo, lyrics: &LyricsTrack) {
+        if lyrics.lines.is_empty() || lyrics.sync_mode == "none" {
+            return;
+        }
+        let primary = self.key_path(track);
+        let fallback = self.fallback_key_path(track);
+        if let Ok(_guard) = self.io_lock.lock() {
+            let new_rank = sync_rank(&lyrics.sync_mode);
+            let existing_rank = Self::read_cached_file(&primary, &track.id)
+                .map(|l| sync_rank(&l.sync_mode))
+                .unwrap_or(0);
+            if new_rank < existing_rank {
+                return;
+            }
+            if let Ok(json_bytes) = serde_json::to_vec(lyrics) {
+                let _ = fs::write(&primary, &json_bytes);
+                if let Some(ref fb) = fallback {
+                    let fb_rank = Self::read_cached_file(fb, &track.id)
+                        .map(|l| sync_rank(&l.sync_mode))
+                        .unwrap_or(0);
+                    if new_rank >= fb_rank {
+                        let _ = fs::write(fb, &json_bytes);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Ensures downloaded tracks save the highest-precision lyrics offline
+/// (word-synced preferred, falling back to line-synced, then plain).
+pub async fn ensure_offline_lyrics(
+    client: &reqwest::Client,
+    cache: &LyricsCacheManager,
+    track: &TrackInfo,
+) -> Option<String> {
+    if track.is_demo || track.source == "demo" {
+        return None;
+    }
+    if let Some(mut existing) = cache.load_cached(track) {
+        if sync_rank(&existing.sync_mode) >= sync_rank("word") {
+            if lyrics_need_transliteration(&existing) {
+                populate_lyrics_transliteration(client, &mut existing).await;
+                cache.save_cached(track, &existing);
+            }
+            return Some(existing.sync_mode);
+        }
+    }
+    let resolved = resolve_lyrics_for_track(client, cache, track, true, Some("auto")).await;
+    if !resolved.lines.is_empty() && resolved.sync_mode != "none" {
+        Some(resolved.sync_mode)
+    } else {
+        cache.cached_sync_mode(track)
     }
 }
 

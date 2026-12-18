@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.sonido.mobile.data.BatchDownloadState
 import com.sonido.mobile.data.UiStyle
 import com.sonido.mobile.ui.components.TrackRow
 import com.sonido.mobile.ui.theme.LocalSonidoSurfaces
@@ -85,6 +89,10 @@ fun CollectionScreen(
     onTrackClick: (List<TrackInfo>, Int) -> Unit,
     onTrackMore: (TrackInfo) -> Unit,
     onDownloadAll: ((List<TrackInfo>) -> Unit)? = null,
+    onCancelDownload: (() -> Unit)? = null,
+    batchDownload: BatchDownloadState? = null,
+    offlineLyricsByTrackKey: Map<String, String> = emptyMap(),
+    onRemovePlaylist: (() -> Unit)? = null,
     onRemoveDownloadOrQueue: ((Int, TrackInfo) -> Unit)? = null
 ) {
     var sortAscending by remember { mutableStateOf(true) }
@@ -199,19 +207,36 @@ fun CollectionScreen(
                                 Spacer(modifier = Modifier.size(38.dp))
                             }
 
-                            if (onDownloadAll != null && displayedTracks.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { onDownloadAll(displayedTracks) },
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x55000000))
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Download,
-                                        contentDescription = "Download all",
-                                        tint = Color.White
-                                    )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (onRemovePlaylist != null) {
+                                    IconButton(
+                                        onClick = onRemovePlaylist,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x55000000))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Remove imported playlist",
+                                            tint = Color.White
+                                        )
+                                    }
+                                }
+                                if (onDownloadAll != null && displayedTracks.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { onDownloadAll(displayedTracks) },
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x55000000))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = "Download all",
+                                            tint = Color.White
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -280,8 +305,111 @@ fun CollectionScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
+
+                                if (onDownloadAll != null && displayedTracks.isNotEmpty()) {
+                                    val allCached = displayedTracks.all { it.cached }
+                                    val isDownloadingNow = batchDownload?.isRunning == true
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color(0x33FFFFFF))
+                                            .clickable {
+                                                if (isDownloadingNow && onCancelDownload != null) {
+                                                    onCancelDownload()
+                                                } else {
+                                                    onDownloadAll(displayedTracks)
+                                                }
+                                            }
+                                            .padding(horizontal = 15.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = when {
+                                                isDownloadingNow -> Icons.Rounded.Close
+                                                allCached -> Icons.Rounded.CheckCircle
+                                                else -> Icons.Rounded.Download
+                                            },
+                                            contentDescription = null,
+                                            tint = if (allCached && !isDownloadingNow) playBtnBg else Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = when {
+                                                isDownloadingNow -> "${batchDownload?.completed ?: 0}/${batchDownload?.total ?: 0}"
+                                                allCached -> "Offline"
+                                                else -> "Download"
+                                            },
+                                            color = Color.White,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
+                    }
+                }
+            }
+
+            if (batchDownload != null && batchDownload.isRunning) {
+                item {
+                    val progress = if (batchDownload.total > 0) {
+                        (batchDownload.completed.toFloat() / batchDownload.total.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 8.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0x28FFFFFF))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Downloading ${batchDownload.completed}/${batchDownload.total} + synced lyrics",
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                batchDownload.currentTrackTitle?.let { cur ->
+                                    Text(
+                                        text = cur,
+                                        color = Color(0xFFB3C0C8),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (onCancelDownload != null) {
+                                Text(
+                                    text = "Cancel",
+                                    color = playBtnBg,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { onCancelDownload() }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = playBtnBg,
+                            trackColor = Color(0x33FFFFFF)
+                        )
                     }
                 }
             }
@@ -409,13 +537,16 @@ fun CollectionScreen(
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val lyricsMode = offlineLyricsByTrackKey[track.id]
+                            ?: track.sourceId?.let { offlineLyricsByTrackKey[it] }
                         TrackRow(
                             track = track,
                             isActive = track.id == activeTrackId,
                             darkTheme = true,
                             onClick = { onTrackClick(displayedTracks, idx) },
                             onMoreClick = { onTrackMore(track) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            offlineLyricsMode = lyricsMode
                         )
                         if (onRemoveDownloadOrQueue != null) {
                             IconButton(onClick = { onRemoveDownloadOrQueue(idx, track) }) {

@@ -3,13 +3,26 @@ package com.sonido.mobile.data
 import android.content.Context
 import android.util.Log
 import com.sonido.mobile.platform.AndroidPlatformBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import uniffi.sonido_core.AudioFrame
 import uniffi.sonido_core.ColorPalette
 import uniffi.sonido_core.DiscoveredSpotifyPlaylist
@@ -33,6 +46,16 @@ enum class UiStyle(val key: String, val label: String) {
             entries.firstOrNull { it.key == key } ?: LIQUID_GLASS
     }
 }
+
+data class BatchDownloadState(
+    val batchId: String,
+    val title: String,
+    val total: Int,
+    val completed: Int,
+    val failed: Int,
+    val currentTrackTitle: String?,
+    val isRunning: Boolean
+)
 
 class SonidoRepository(context: Context) : SonidoEventListener {
 
@@ -134,6 +157,15 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _batchDownload = MutableStateFlow<BatchDownloadState?>(null)
+    val batchDownload: StateFlow<BatchDownloadState?> = _batchDownload.asStateFlow()
+
+    private val offlinePlaylistsFile = File(appContext.filesDir, "offline_playlists.json")
+    private val offlinePlaylistsCache = LinkedHashMap<String, List<TrackInfo>>()
+    private val _offlinePlaylistKeys = MutableStateFlow<Set<String>>(emptySet())
+    val offlinePlaylistKeys: StateFlow<Set<String>> = _offlinePlaylistKeys.asStateFlow()
+    private var batchDownloadJob: Job? = null
+
     private var lastListenedTrackId: String? = null
     private var lastTickMs: Long = 0L
     private var accumulatedListenMs: Long = 0L
@@ -142,6 +174,7 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     var onServiceStateInvalidated: (() -> Unit)? = null
 
     init {
+        loadOfflinePlaylistsFromDisk()
         val lib = _library.value
         if (lib.accounts.youtubeMusic.connected || lib.accounts.spotify.connected) {
             scope.launch {
@@ -436,7 +469,27 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     }
 
     suspend fun loadPlaylistTracks(provider: String, playlistId: String): List<TrackInfo> {
-        return core.getPlaylistTracks(provider, playlistId)
+        val key = "${provider}:$playlistId"
+        return runCatching {
+            val remote = core.getPlaylistTracks(provider, playlistId)
+            if (key in _offlinePlaylistKeys.value && remote.isNotEmpty()) {
+                saveOfflinePlaylist(provider, playlistId, remote)
+            }
+            remote
+        }.getOrElse { err ->
+            val cached = synchronized(offlinePlaylistsCache) { offlinePlaylistsCache[key] }
+            if (!cached.isNullOrEmpty()) {
+                val downloaded = _downloads.value
+                cached.map { tr ->
+                    val isCached = downloaded.any {
+                        it.track.id == tr.id || (tr.sourceId != null && it.track.sourceId == tr.sourceId)
+                    }
+                    tr.copy(cached = isCached)
+                }
+            } else {
+                throw err
+            }
+        }
     }
 
     fun setLyricsProviderAndRefresh(provider: String) {
@@ -570,24 +623,212 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     }
 
     suspend fun importSpotifyLinkSync(url: String): Result<SyncedLibraryPayload> {
-        return runCatching { core.importSpotifyLink(url) }
+        return importPlaylistLinkSync(url)
+    }
+
+    suspend fun importPlaylistLinkSync(url: String): Result<SyncedLibraryPayload> {
+        return runCatching { core.importPlaylistLink(url) }
             .onSuccess {
                 _library.value = it
                 _statusMessage.value = null
             }
     }
 
+    fun removeImportedPlaylist(provider: String, playlistId: String) {
+        val updated = core.removeImportedPlaylist(provider, playlistId)
+        _library.value = updated
+        val key = "${provider}:$playlistId"
+        synchronized(offlinePlaylistsCache) {
+            if (offlinePlaylistsCache.remove(key) != null) {
+                persistOfflinePlaylistsLocked()
+            }
+        }
+    }
+
     fun downloadTrackAsync(track: TrackInfo) {
         scope.launch {
-            _statusMessage.value = "Downloading ${track.title}..."
+            _statusMessage.value = "Downloading ${track.title} + lyrics..."
             runCatching { core.downloadTrack(track) }
                 .onSuccess {
                     _resolverStatus.value = it
-                    _downloads.value = core.getDownloadedTracks()
-                    _statusMessage.value = "Downloaded ${track.title}"
+                    val updatedDownloads = core.getDownloadedTracks()
+                    _downloads.value = updatedDownloads
+                    val syncMode = updatedDownloads.firstOrNull {
+                        it.track.id == track.id ||
+                            (track.sourceId != null && it.track.sourceId == track.sourceId) ||
+                            (it.track.title.equals(track.title, ignoreCase = true) &&
+                                it.track.artist.equals(track.artist, ignoreCase = true))
+                    }?.lyricsSyncMode
+                    val lyricsLabel = when (syncMode) {
+                        "word" -> " (word-synced lyrics)"
+                        "line" -> " (line-synced lyrics)"
+                        "plain" -> " (plain lyrics)"
+                        else -> ""
+                    }
+                    _statusMessage.value = "Downloaded ${track.title}$lyricsLabel"
                 }
                 .onFailure { _statusMessage.value = "Download failed: ${it.message}" }
         }
+    }
+
+    fun downloadPlaylistTracks(
+        batchId: String,
+        title: String,
+        tracks: List<TrackInfo>,
+        provider: String? = null,
+        playlistId: String? = null
+    ) {
+        val uniqueTracks = tracks.filter { !it.isDemo && it.source != "local" }.distinctBy { it.id }
+        if (uniqueTracks.isEmpty()) {
+            _statusMessage.value = "No downloadable tracks in $title"
+            return
+        }
+        if (provider != null && playlistId != null) {
+            saveOfflinePlaylist(provider, playlistId, uniqueTracks)
+        }
+        batchDownloadJob?.cancel()
+        batchDownloadJob = scope.launch {
+            _batchDownload.value = BatchDownloadState(
+                batchId = batchId,
+                title = title,
+                total = uniqueTracks.size,
+                completed = 0,
+                failed = 0,
+                currentTrackTitle = uniqueTracks.firstOrNull()?.title,
+                isRunning = true
+            )
+            val semaphore = Semaphore(permits = 2)
+            val stateLock = Mutex()
+            val doneCount = AtomicInteger(0)
+            val failCount = AtomicInteger(0)
+
+            try {
+                coroutineScope {
+                    uniqueTracks.map { tr ->
+                        async {
+                            semaphore.withPermit {
+                                stateLock.withLock {
+                                    _batchDownload.value = _batchDownload.value?.copy(
+                                        currentTrackTitle = tr.title
+                                    )
+                                }
+                                val res = runCatching { core.downloadTrack(tr) }
+                                if (res.isFailure) {
+                                    failCount.incrementAndGet()
+                                }
+                                val completedNow = doneCount.incrementAndGet()
+                                _resolverStatus.value = res.getOrElse { core.getResolverStatus() }
+                                _downloads.value = core.getDownloadedTracks()
+                                stateLock.withLock {
+                                    _batchDownload.value = BatchDownloadState(
+                                        batchId = batchId,
+                                        title = title,
+                                        total = uniqueTracks.size,
+                                        completed = completedNow,
+                                        failed = failCount.get(),
+                                        currentTrackTitle = tr.title,
+                                        isRunning = true
+                                    )
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val failedTotal = failCount.get()
+                val okTotal = uniqueTracks.size - failedTotal
+                _statusMessage.value = if (failedTotal == 0) {
+                    "Downloaded $title ($okTotal/${uniqueTracks.size}) + synced lyrics"
+                } else {
+                    "Downloaded $title: $okTotal saved, $failedTotal failed"
+                }
+            } catch (_: CancellationException) {
+                _statusMessage.value = "Cancelled download for $title"
+            } finally {
+                _resolverStatus.value = core.getResolverStatus()
+                _downloads.value = core.getDownloadedTracks()
+                _batchDownload.value = null
+            }
+        }
+    }
+
+    fun cancelBatchDownload() {
+        batchDownloadJob?.cancel()
+        batchDownloadJob = null
+        _batchDownload.value = null
+    }
+
+    private fun saveOfflinePlaylist(provider: String, playlistId: String, tracks: List<TrackInfo>) {
+        val key = "${provider}:$playlistId"
+        synchronized(offlinePlaylistsCache) {
+            offlinePlaylistsCache[key] = tracks
+            persistOfflinePlaylistsLocked()
+        }
+    }
+
+    private fun persistOfflinePlaylistsLocked() {
+        runCatching {
+            val root = JSONObject()
+            for ((key, list) in offlinePlaylistsCache) {
+                val arr = JSONArray()
+                for (tr in list) {
+                    arr.put(JSONObject().apply {
+                        put("id", tr.id)
+                        put("path", tr.path)
+                        put("title", tr.title)
+                        put("artist", tr.artist)
+                        put("album", tr.album)
+                        put("durationMs", tr.durationMs.toLong())
+                        put("coverUrl", tr.coverUrl ?: JSONObject.NULL)
+                        put("source", tr.source)
+                        put("sourceId", tr.sourceId ?: JSONObject.NULL)
+                    })
+                }
+                root.put(key, arr)
+            }
+            offlinePlaylistsFile.writeText(root.toString())
+            _offlinePlaylistKeys.value = offlinePlaylistsCache.keys.toSet()
+        }.onFailure { Log.w(TAG, "Failed persisting offline playlists: ${it.message}") }
+    }
+
+    private fun loadOfflinePlaylistsFromDisk() {
+        runCatching {
+            if (!offlinePlaylistsFile.isFile) return
+            val root = JSONObject(offlinePlaylistsFile.readText())
+            synchronized(offlinePlaylistsCache) {
+                offlinePlaylistsCache.clear()
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val arr = root.optJSONArray(key) ?: continue
+                    val tracks = ArrayList<TrackInfo>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val sid = if (o.isNull("sourceId")) null else o.optString("sourceId").ifBlank { null }
+                        val cover = if (o.isNull("coverUrl")) null else o.optString("coverUrl").ifBlank { null }
+                        tracks.add(
+                            TrackInfo(
+                                id = o.optString("id"),
+                                path = o.optString("path", ""),
+                                title = o.optString("title"),
+                                artist = o.optString("artist"),
+                                album = o.optString("album"),
+                                durationMs = o.optLong("durationMs", 0L).coerceAtLeast(0L).toULong(),
+                                coverDataUrl = null,
+                                coverUrl = cover,
+                                source = o.optString("source", "ytm"),
+                                sourceId = sid,
+                                isDemo = false,
+                                cached = false
+                            )
+                        )
+                    }
+                    if (tracks.isNotEmpty()) {
+                        offlinePlaylistsCache[key] = tracks
+                    }
+                }
+                _offlinePlaylistKeys.value = offlinePlaylistsCache.keys.toSet()
+            }
+        }.onFailure { Log.w(TAG, "Failed loading offline playlists: ${it.message}") }
     }
 
     fun removeDownload(key: String) {

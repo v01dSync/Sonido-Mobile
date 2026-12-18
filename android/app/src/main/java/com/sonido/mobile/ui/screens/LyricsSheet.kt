@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -87,6 +88,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
@@ -118,19 +120,49 @@ private data class DisplayLyricWord(
     val endMs: Long
 )
 
+private fun appendSplitDisplayWords(
+    out: MutableList<DisplayLyricWord>,
+    rawText: String,
+    startMs: Long,
+    endMs: Long
+) {
+    val parts = rawText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return
+    val safeEnd = max(startMs + 60L, endMs)
+    if (parts.size == 1) {
+        out.add(DisplayLyricWord(parts[0], startMs, safeEnd))
+        return
+    }
+    val totalDur = safeEnd - startMs
+    val totalChars = max(1, parts.sumOf { it.length })
+    var cur = startMs
+    parts.forEachIndexed { idx, part ->
+        val dur = if (idx == parts.lastIndex) {
+            max(40L, safeEnd - cur)
+        } else {
+            max(40L, (totalDur * part.length) / totalChars)
+        }
+        val segEnd = minOf(safeEnd, cur + dur)
+        out.add(DisplayLyricWord(part, cur, max(cur + 40L, segEnd)))
+        cur = segEnd
+    }
+}
+
 private fun buildDisplayWords(line: LyricLine, useRomanized: Boolean): List<DisplayLyricWord> {
+    val out = mutableListOf<DisplayLyricWord>()
     if (!useRomanized) {
-        return line.words.map { DisplayLyricWord(it.text, it.startMs.toLong(), it.endMs.toLong()) }
+        for (w in line.words) {
+            appendSplitDisplayWords(out, w.text, w.startMs.toLong(), w.endMs.toLong())
+        }
+        return out
     }
     val hasWordRomanized = line.words.any { !it.romanized.isNullOrBlank() }
     if (line.words.isNotEmpty() && hasWordRomanized) {
-        return line.words.map { w ->
-            DisplayLyricWord(
-                text = w.romanized?.takeIf { it.isNotBlank() } ?: w.text,
-                startMs = w.startMs.toLong(),
-                endMs = w.endMs.toLong()
-            )
+        for (w in line.words) {
+            val txt = w.romanized?.takeIf { it.isNotBlank() } ?: w.text
+            appendSplitDisplayWords(out, txt, w.startMs.toLong(), w.endMs.toLong())
         }
+        return out
     }
     val romLine = line.romanized?.trim().orEmpty()
     if (romLine.isEmpty()) return emptyList()
@@ -143,20 +175,8 @@ private fun buildDisplayWords(line: LyricLine, useRomanized: Boolean): List<Disp
     }
     val lineStart = line.startMs.toLong()
     val lineEnd = max(lineStart + 240L, line.endMs.toLong())
-    val totalDur = max(240L, lineEnd - lineStart)
-    val totalChars = max(1, tokens.sumOf { it.length })
-    var cur = lineStart
-    return tokens.mapIndexed { idx, tok ->
-        val dur = if (idx == tokens.lastIndex) {
-            max(40L, lineEnd - cur)
-        } else {
-            max(40L, (totalDur * tok.length) / totalChars)
-        }
-        val end = minOf(lineEnd, cur + dur)
-        val item = DisplayLyricWord(tok, cur, max(cur + 40L, end))
-        cur = end
-        item
-    }
+    appendSplitDisplayWords(out, romLine, lineStart, lineEnd)
+    return out
 }
 
 private val LYRICS_PROVIDERS = listOf(
@@ -229,6 +249,10 @@ fun LyricsSheet(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF07070A))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {}
     ) {
         val backdropColors = if (isSolid) {
             listOf(
@@ -884,8 +908,7 @@ internal fun LyricsScrollingCanvas(
             fontFamily = FontFamily.SansSerif,
             fontSize = activeFontSp,
             lineHeight = activeFontSp * 1.18f,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = (-0.35).sp
+            fontWeight = FontWeight.ExtraBold
         )
     }
     val activeGlowStyle = remember(activeFontSp) {
@@ -894,7 +917,6 @@ internal fun LyricsScrollingCanvas(
             fontSize = activeFontSp,
             lineHeight = activeFontSp * 1.18f,
             fontWeight = FontWeight.ExtraBold,
-            letterSpacing = (-0.35).sp,
             shadow = UiShadow(
                 color = Color.White.copy(alpha = 0.32f),
                 blurRadius = 11f
@@ -1118,34 +1140,80 @@ private fun KaraokeLineCanvas(
     }
     val wordDraws = remember(layout, glowStyle) {
         val textLen = data.fullText.length
-        data.spans.mapNotNull { sp ->
-            if (sp.charStart >= sp.charEnd || sp.charStart < 0 || sp.charEnd > textLen) return@mapNotNull null
-            val wordText = data.fullText.substring(sp.charStart, sp.charEnd)
+        val out = ArrayList<WordDrawEntry>(data.spans.size)
+        for (sp in data.spans) {
+            if (sp.charStart >= sp.charEnd || sp.charStart < 0 || sp.charEnd > textLen) continue
             val startRow = layout.getLineForOffset(sp.charStart.coerceIn(0, max(0, textLen - 1)))
             val endRow = layout.getLineForOffset((sp.charEnd - 1).coerceIn(0, max(0, textLen - 1)))
-            val singleLine = startRow == endRow
-            val wConstraints = if (singleLine) Constraints() else Constraints(maxWidth = maxWidthPx)
-            val wLayout = textMeasurer.measure(text = wordText, style = textStyle, constraints = wConstraints)
-            val gLayout = textMeasurer.measure(text = wordText, style = glowStyle, constraints = wConstraints)
-            val x0 = if (singleLine) layout.getHorizontalPosition(sp.charStart, usePrimaryDirection = true) else 0f
-            val x1 = if (singleLine) layout.getHorizontalPosition(sp.charEnd, usePrimaryDirection = true) else wLayout.size.width.toFloat()
-            val leftX = minOf(x0, x1)
-            val rightX = maxOf(x0, x1)
-            val baseline = layout.getLineBaseline(startRow)
-            val topY = baseline - wLayout.getLineBaseline(0)
-            val glowTopY = baseline - gLayout.getLineBaseline(0)
-            WordDrawEntry(
-                span = sp,
-                wordLayout = wLayout,
-                glowLayout = gLayout,
-                leftX = leftX,
-                rightX = rightX,
-                topY = topY,
-                glowTopY = glowTopY,
-                centerX = (leftX + rightX) * 0.5f,
-                centerY = (layout.getLineTop(startRow) + layout.getLineBottom(startRow)) * 0.5f
-            )
+            val totalSpanChars = max(1, sp.charEnd - sp.charStart)
+            val totalSpanMs = max(60L, sp.endMs - sp.startMs)
+            var curMs = sp.startMs
+            for (row in startRow..endRow) {
+                val rowStart = layout.getLineStart(row)
+                val rowVisibleEnd = layout.getLineEnd(row, visibleEnd = true)
+                val segStart = maxOf(sp.charStart, rowStart)
+                val segEnd = minOf(sp.charEnd, rowVisibleEnd)
+                if (segStart >= segEnd) continue
+                val segText = data.fullText.substring(segStart, segEnd)
+                val wLayout = textMeasurer.measure(
+                    text = segText,
+                    style = textStyle,
+                    softWrap = false,
+                    maxLines = 1,
+                    overflow = TextOverflow.Visible,
+                    constraints = Constraints()
+                )
+                val gLayout = textMeasurer.measure(
+                    text = segText,
+                    style = glowStyle,
+                    softWrap = false,
+                    maxLines = 1,
+                    overflow = TextOverflow.Visible,
+                    constraints = Constraints()
+                )
+                val isRtl = layout.getParagraphDirection(row) == ResolvedTextDirection.Rtl
+                val x0 = if (segStart <= rowStart) {
+                    if (isRtl) layout.getLineRight(row) else layout.getLineLeft(row)
+                } else {
+                    layout.getHorizontalPosition(segStart, usePrimaryDirection = true)
+                }
+                val x1 = if (segEnd >= rowVisibleEnd) {
+                    if (isRtl) layout.getLineLeft(row) else layout.getLineRight(row)
+                } else {
+                    layout.getHorizontalPosition(segEnd, usePrimaryDirection = true)
+                }
+                val leftX = minOf(x0, x1)
+                val rightX = maxOf(x0, x1)
+                val baseline = layout.getLineBaseline(row)
+                val topY = baseline - wLayout.getLineBaseline(0)
+                val glowTopY = baseline - gLayout.getLineBaseline(0)
+                val segSpan = if (startRow == endRow) {
+                    sp
+                } else {
+                    val segMs = if (row == endRow) {
+                        max(40L, sp.endMs - curMs)
+                    } else {
+                        max(40L, (totalSpanMs * (segEnd - segStart)) / totalSpanChars)
+                    }
+                    val segEndMs = minOf(sp.endMs, curMs + segMs).coerceAtLeast(curMs + 40L)
+                    TimedWordSpan(segStart, segEnd, curMs, segEndMs).also { curMs = segEndMs }
+                }
+                out.add(
+                    WordDrawEntry(
+                        span = segSpan,
+                        wordLayout = wLayout,
+                        glowLayout = gLayout,
+                        leftX = leftX,
+                        rightX = rightX,
+                        topY = topY,
+                        glowTopY = glowTopY,
+                        centerX = (leftX + rightX) * 0.5f,
+                        centerY = (layout.getLineTop(row) + layout.getLineBottom(row)) * 0.5f
+                    )
+                )
+            }
         }
+        out
     }
     val density = LocalDensity.current
     val widthDp = with(density) { layout.size.width.toDp() }

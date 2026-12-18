@@ -21,7 +21,7 @@ use sources::accounts::{
 };
 use sources::cache::{AudioCacheManager, StreamPlayTarget};
 use sources::dns::ResilientDnsResolver;
-use sources::lyrics::{resolve_lyrics_for_track, LyricsCacheManager};
+use sources::lyrics::{ensure_offline_lyrics, resolve_lyrics_for_track, LyricsCacheManager};
 use sources::puller::{resolve_audio_stream, resolve_video_id};
 use sources::search::search_music;
 use visuals::colors::{ColorPalette, PaletteCache};
@@ -499,6 +499,51 @@ impl SonidoCore {
         Ok(payload)
     }
 
+    pub async fn import_youtube_link(
+        &self,
+        url: String,
+    ) -> Result<SyncedLibraryPayload, SonidoError> {
+        let accounts = Arc::clone(&self.accounts);
+        let http = self.http.clone();
+        let mut payload = runtime()
+            .spawn(async move { accounts.import_youtube_link(&http, &url).await })
+            .await
+            .map_err(|e| SonidoError::from(format!("YouTube import task failed: {e}")))?
+            .map_err(SonidoError::from)?;
+        mark_payload_cached(&self.cache, &mut payload);
+        self.emit_accounts_updated(&payload);
+        Ok(payload)
+    }
+
+    pub async fn import_playlist_link(
+        &self,
+        url: String,
+    ) -> Result<SyncedLibraryPayload, SonidoError> {
+        let accounts = Arc::clone(&self.accounts);
+        let http = self.http.clone();
+        let mut payload = runtime()
+            .spawn(async move { accounts.import_playlist_link(&http, &url).await })
+            .await
+            .map_err(|e| SonidoError::from(format!("Playlist import task failed: {e}")))?
+            .map_err(SonidoError::from)?;
+        mark_payload_cached(&self.cache, &mut payload);
+        self.emit_accounts_updated(&payload);
+        Ok(payload)
+    }
+
+    pub fn remove_imported_playlist(
+        &self,
+        provider: String,
+        playlist_id: String,
+    ) -> SyncedLibraryPayload {
+        let mut payload = self
+            .accounts
+            .remove_imported_playlist(&provider, &playlist_id);
+        mark_payload_cached(&self.cache, &mut payload);
+        self.emit_accounts_updated(&payload);
+        payload
+    }
+
     pub async fn connect_ytm_cookies(
         &self,
         cookies: String,
@@ -717,47 +762,63 @@ impl SonidoCore {
     }
 
     pub fn get_downloaded_tracks(&self) -> Vec<DownloadedTrackItem> {
-        self.cache.list_downloaded_tracks()
+        let mut items = self.cache.list_downloaded_tracks();
+        for item in &mut items {
+            item.lyrics_sync_mode = self.lyrics_cache.cached_sync_mode(&item.track);
+        }
+        items
     }
 
     pub async fn download_track(&self, mut track: TrackInfo) -> Result<ResolverStatus, SonidoError> {
-        if track.is_demo || track.source == "local" || self.cache.is_track_downloaded(&track) {
-            return Ok(self.resolver_status());
-        }
         let http = self.http.clone();
         let cache = Arc::clone(&self.cache);
+        let lyrics_cache = Arc::clone(&self.lyrics_cache);
+        if track.is_demo || track.source == "local" {
+            if track.source == "local" {
+                let _ = runtime()
+                    .spawn(async move {
+                        ensure_offline_lyrics(&http, &lyrics_cache, &track).await;
+                    })
+                    .await;
+            }
+            return Ok(self.resolver_status());
+        }
+        let already_cached = self.cache.is_track_downloaded(&track);
         runtime()
             .spawn(async move {
-                if track.source == "spotify"
-                    && is_placeholder_or_collage_cover(track.cover_url.as_deref(), None)
-                {
-                    if let Some(sp_id) = track.source_id.as_deref().filter(|s| !s.is_empty()) {
-                        if let Some(real_cover) = fetch_spotify_oembed_thumb(&http, sp_id).await {
-                            track.cover_url = Some(real_cover);
+                if !already_cached {
+                    if track.source == "spotify"
+                        && is_placeholder_or_collage_cover(track.cover_url.as_deref(), None)
+                    {
+                        if let Some(sp_id) = track.source_id.as_deref().filter(|s| !s.is_empty()) {
+                            if let Some(real_cover) = fetch_spotify_oembed_thumb(&http, sp_id).await {
+                                track.cover_url = Some(real_cover);
+                            }
+                        }
+                    }
+                    let resolved = resolve_audio_stream(&http, &track).await?;
+                    if track.source != "spotify" {
+                        track.source_id = Some(resolved.video_id.clone());
+                    }
+                    match cache
+                        .start_or_attach_with_options(
+                            &http,
+                            &resolved.video_id,
+                            &resolved,
+                            Some(track.clone()),
+                            true,
+                        )
+                        .await?
+                    {
+                        StreamPlayTarget::CachedFile(_) => {}
+                        StreamPlayTarget::Progressive(prog) => {
+                            cache
+                                .wait_until_download_finished(&resolved.video_id, &prog)
+                                .await?;
                         }
                     }
                 }
-                let resolved = resolve_audio_stream(&http, &track).await?;
-                if track.source != "spotify" {
-                    track.source_id = Some(resolved.video_id.clone());
-                }
-                match cache
-                    .start_or_attach_with_options(
-                        &http,
-                        &resolved.video_id,
-                        &resolved,
-                        Some(track),
-                        true,
-                    )
-                    .await?
-                {
-                    StreamPlayTarget::CachedFile(_) => {}
-                    StreamPlayTarget::Progressive(prog) => {
-                        cache
-                            .wait_until_download_finished(&resolved.video_id, &prog)
-                            .await?;
-                    }
-                }
+                ensure_offline_lyrics(&http, &lyrics_cache, &track).await;
                 Ok::<(), String>(())
             })
             .await

@@ -1,16 +1,26 @@
 package com.sonido.mobile.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,11 +41,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -53,12 +66,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow as UiShadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -77,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kyant.backdrop.Backdrop
 import com.sonido.mobile.data.CodeLang
 import com.sonido.mobile.data.CodeLine
 import com.sonido.mobile.data.CodeLyricsBuilder
@@ -130,7 +151,8 @@ fun CinemaStageOverlay(
     romanizeEnabled: Boolean,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onOpenNowPlaying: () -> Unit = onClose
 ) {
     val uiStyle = LocalSonidoUiStyle.current
     val isSolid = uiStyle == UiStyle.SOLID_EXPRESSIVE
@@ -143,6 +165,10 @@ fun CinemaStageOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(if (isSolid) Color(0xFF0E100C) else Color(0xFF04060B))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {}
     ) {
         // Captured stage canvas behind floating clock & bottom Cinema dock
         Box(
@@ -173,18 +199,18 @@ fun CinemaStageOverlay(
                     palette = palette,
                     isSolid = isSolid
                 )
-                CinemaTheme.MESSAGES -> {
-                    val rawPos by positionMsFlow.collectAsState()
-                    val effPos = max(0L, rawPos + 80L - offsetMs)
-                    val activeIdx = remember(lines, effPos) { findActiveLyricLineIndex(lines, effPos) }
-                    MessagesStage(
-                        track = track,
-                        lines = lines,
-                        activeIdx = activeIdx,
-                        palette = palette,
-                        romanizeEnabled = romanizeEnabled
-                    )
-                }
+                CinemaTheme.MESSAGES -> MessagesStage(
+                    track = track,
+                    lines = lines,
+                    positionMsFlow = positionMsFlow,
+                    audioFrameFlow = audioFrameFlow,
+                    isPlaying = playback.isPlaying,
+                    offsetMs = offsetMs,
+                    lyricsSource = lyrics?.source,
+                    palette = palette,
+                    romanizeEnabled = romanizeEnabled,
+                    isSolid = isSolid
+                )
                 CinemaTheme.CODE -> {
                     val rawPos by positionMsFlow.collectAsState()
                     val effPos = max(0L, rawPos + 80L - offsetMs)
@@ -199,8 +225,11 @@ fun CinemaStageOverlay(
             }
         }
 
-        // Video-style Minimal Ambient Top Clock (Constellation & Editorial stage)
-        if (selectedTheme == CinemaTheme.CONSTELLATION || selectedTheme == CinemaTheme.EDITORIAL) {
+        // Video-style Minimal Ambient Top Clock (Constellation, Editorial & Messages stage)
+        if (selectedTheme == CinemaTheme.CONSTELLATION ||
+            selectedTheme == CinemaTheme.EDITORIAL ||
+            selectedTheme == CinemaTheme.MESSAGES
+        ) {
             CinemaTopClock(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -209,139 +238,177 @@ fun CinemaStageOverlay(
             )
         }
 
-        // Video-style Floating Bottom Cinema Control Dock (adapted to Liquid Glass & Solid Expressive)
-        val dockModifier = Modifier
-            .align(Alignment.BottomCenter)
-            .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 12.dp)
-            .then(
-                if (!isSolid) {
-                    Modifier
-                        .sonidoLiquidGlass(
-                            backdrop = cinemaBackdrop,
-                            shape = CircleShape,
-                            interactive = false,
-                            blurDp = 10f,
-                            scrimAlpha = 0.36f,
-                            forceDark = true
-                        )
-                        .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
-                } else {
-                    Modifier
-                        .clip(CircleShape)
-                        .background(Color(0xF0191C15))
-                }
-            )
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-
-        Row(
-            modifier = dockModifier,
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Two Detached Floating Bottom Capsules (Expanding Mode Strip + Track & Transport Pill)
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (track != null) {
-                Row(
-                    modifier = Modifier.widthIn(max = 126.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    CoverArt(
-                        coverUrl = track.coverUrl,
-                        coverDataUrl = track.coverDataUrl,
-                        size = 30.dp,
-                        cornerRadius = 15.dp
-                    )
-                    Column {
-                        Text(
-                            text = track.title,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = track.artist,
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 9.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
+            // Capsule 1: Expanding-active icon+label mode selector (1-tap, zero clipping)
             Row(
                 modifier = Modifier
-                    .weight(1f, fill = false)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .cinemaDockCapsule(isSolid = isSolid, backdrop = cinemaBackdrop)
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CinemaTheme.entries.forEach { theme ->
                     val active = theme == selectedTheme
                     val activePillBg = if (isSolid) SonidoColors.SolidOliveLime else Color.White
                     val activePillInk = if (isSolid) Color(0xFF13170A) else SonidoColors.InkDark
-                    Text(
-                        text = theme.label,
-                        color = if (active) activePillInk else Color.White.copy(alpha = 0.82f),
-                        fontSize = 11.5.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    val iconVec = when (theme) {
+                        CinemaTheme.CONSTELLATION -> Icons.Rounded.AutoAwesome
+                        CinemaTheme.EDITORIAL -> Icons.Rounded.FormatQuote
+                        CinemaTheme.MESSAGES -> Icons.Rounded.ChatBubble
+                        CinemaTheme.CODE -> Icons.Rounded.Code
+                    }
+                    Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(if (active) activePillBg else Color.Transparent)
+                            .background(if (active) activePillBg else Color.White.copy(alpha = 0.08f))
                             .clickable { selectedTheme = theme }
-                            .padding(horizontal = 11.dp, vertical = 6.dp)
-                    )
+                            .animateContentSize(animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f))
+                            .padding(horizontal = if (active) 12.dp else 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = iconVec,
+                            contentDescription = theme.label,
+                            tint = if (active) activePillInk else Color.White.copy(alpha = 0.84f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        AnimatedVisibility(
+                            visible = active,
+                            enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
+                            exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut()
+                        ) {
+                            Text(
+                                text = theme.label,
+                                color = activePillInk,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
 
+            // Capsule 2: Track metadata (tap to open Now Playing) + Play/Pause, Next, Close controls
             Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .cinemaDockCapsule(isSolid = isSolid, backdrop = cinemaBackdrop)
+                    .clickable(enabled = track != null) { onOpenNowPlaying() }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isSolid) SonidoColors.SolidOliveLime.copy(alpha = 0.22f)
-                            else Color.White.copy(alpha = 0.14f)
+                if (track != null) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        CoverArt(
+                            coverUrl = track.coverUrl,
+                            coverDataUrl = track.coverDataUrl,
+                            size = 34.dp,
+                            cornerRadius = 17.dp
                         )
-                        .clickable { onTogglePlayPause() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "Play/Pause",
-                        tint = if (isSolid) SonidoColors.SolidOliveLime else Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = track.artist,
+                                color = Color.White.copy(alpha = 0.68f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .clickable { onNext() },
-                    contentAlignment = Alignment.Center
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(16.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .clickable { onClose() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Close, "Exit", tint = Color.White, modifier = Modifier.size(15.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isSolid) SonidoColors.SolidOliveLime.copy(alpha = 0.22f)
+                                else Color.White.copy(alpha = 0.14f)
+                            )
+                            .clickable { onTogglePlayPause() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Play/Pause",
+                            tint = if (isSolid) SonidoColors.SolidOliveLime else Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .clickable { onNext() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .clickable { onClose() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Close, "Exit", tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun Modifier.cinemaDockCapsule(isSolid: Boolean, backdrop: Backdrop): Modifier =
+    if (!isSolid) {
+        this
+            .sonidoLiquidGlass(
+                backdrop = backdrop,
+                shape = CircleShape,
+                interactive = false,
+                blurDp = 10f,
+                scrimAlpha = 0.36f,
+                forceDark = true
+            )
+            .sonidoBubbleHighlight(isDark = true, cornerFraction = 0.5f)
+    } else {
+        this
+            .clip(CircleShape)
+            .background(Color(0xF0191C15))
+    }
 
 @Composable
 private fun CinemaTopClock(modifier: Modifier = Modifier) {
@@ -586,7 +653,7 @@ private fun ConstellationStage(
 
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width / 2f
-            val cy = size.height * 0.49f
+            val cy = size.height * 0.44f
             fun toScreen(worldDp: Offset): Offset = Offset(
                 cx + (worldDp.x * densityPx - camCenterPx.x),
                 cy + (worldDp.y * densityPx - camCenterPx.y)
@@ -836,6 +903,73 @@ private fun editorialKeywordEmoji(rawWord: String, wordHash: Int): String? {
     }
 }
 
+private data class TimedLyricToken(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
+private fun appendSplitTimedTokens(
+    out: MutableList<TimedLyricToken>,
+    rawText: String,
+    startMs: Long,
+    endMs: Long
+) {
+    val parts = rawText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return
+    val safeEnd = max(startMs + 60L, endMs)
+    if (parts.size == 1) {
+        out.add(TimedLyricToken(parts[0], startMs, safeEnd))
+        return
+    }
+    val totalSpan = safeEnd - startMs
+    val totalChars = parts.sumOf { max(1, it.length) }.toFloat()
+    var cur = startMs
+    parts.forEachIndexed { idx, part ->
+        val seg = if (idx == parts.lastIndex) {
+            max(45L, safeEnd - cur)
+        } else {
+            max(45L, (totalSpan * (max(1, part.length) / totalChars)).toLong())
+        }
+        val segEnd = min(safeEnd, cur + seg)
+        out.add(TimedLyricToken(part, cur, max(cur + 45L, segEnd)))
+        cur = segEnd
+    }
+}
+
+private fun extractTimedLineWords(
+    line: LyricLine,
+    nextLineStartMs: Long?,
+    romanizeEnabled: Boolean
+): List<TimedLyricToken> {
+    val showRom = romanizeEnabled && !line.romanized.isNullOrBlank()
+    val timedRaw = mutableListOf<TimedLyricToken>()
+    val hasWordRom = line.words.any { !it.romanized.isNullOrBlank() }
+
+    if (line.words.isNotEmpty() && (!showRom || hasWordRom)) {
+        for (w in line.words) {
+            val txt = if (showRom) (w.romanized?.takeIf { it.isNotBlank() } ?: w.text) else w.text
+            appendSplitTimedTokens(timedRaw, txt, w.startMs.toLong(), w.endMs.toLong())
+        }
+        if (timedRaw.isNotEmpty()) return timedRaw
+    }
+
+    val phrase = if (showRom) line.romanized!! else line.text
+    val tokens = phrase.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (tokens.isEmpty()) return emptyList()
+
+    val lStart = line.startMs.toLong()
+    val rawEnd = line.endMs.toLong()
+    val lEnd = when {
+        rawEnd > lStart + 180L -> rawEnd
+        nextLineStartMs != null && nextLineStartMs > lStart + 220L ->
+            min(lStart + 4200L, nextLineStartMs - 60L)
+        else -> lStart + max(900L, tokens.size * 340L)
+    }
+    appendSplitTimedTokens(timedRaw, phrase, lStart, lEnd)
+    return timedRaw
+}
+
 private fun buildEditorialWords(
     trackId: String,
     lineIndex: Int,
@@ -843,43 +977,7 @@ private fun buildEditorialWords(
     nextLineStartMs: Long?,
     romanizeEnabled: Boolean
 ): List<EditorialWord> {
-    val showRom = romanizeEnabled && !line.romanized.isNullOrBlank()
-    val timedRaw = mutableListOf<Triple<String, Long, Long>>()
-
-    if (!showRom && line.isWordSynced && line.words.isNotEmpty()) {
-        for (w in line.words) {
-            val tok = w.text.trim()
-            if (tok.isNotEmpty()) {
-                val st = w.startMs.toLong()
-                val en = max(st + 45L, w.endMs.toLong())
-                timedRaw.add(Triple(tok, st, en))
-            }
-        }
-    } else {
-        val phrase = if (showRom) line.romanized!! else line.text
-        val tokens = phrase.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (tokens.isNotEmpty()) {
-            val lStart = line.startMs.toLong()
-            val rawEnd = line.endMs.toLong()
-            val lEnd = when {
-                rawEnd > lStart + 180L -> rawEnd
-                nextLineStartMs != null && nextLineStartMs > lStart + 220L ->
-                    min(lStart + 4200L, nextLineStartMs - 60L)
-                else -> lStart + max(900L, tokens.size * 340L)
-            }
-            val totalSpan = max(240L, lEnd - lStart)
-            val totalChars = tokens.sumOf { max(2, it.length) }.toFloat()
-            var cur = lStart
-            tokens.forEachIndexed { idx, tok ->
-                val weight = max(2, tok.length) / totalChars
-                val seg = max(90L, (totalSpan * weight).toLong())
-                val end = if (idx == tokens.lastIndex) lEnd else min(lEnd, cur + seg)
-                timedRaw.add(Triple(tok, cur, max(cur + 60L, end)))
-                cur = end
-            }
-        }
-    }
-
+    val timedRaw = extractTimedLineWords(line, nextLineStartMs, romanizeEnabled)
     if (timedRaw.isEmpty()) return emptyList()
 
     var prevStyle: EditorialWordStyle? = null
@@ -887,7 +985,10 @@ private fun buildEditorialWords(
     var emojiCount = 0
     val lineSeed = trackId.hashCode() * 31 + lineIndex * 17
 
-    return timedRaw.mapIndexed { idx, (tok, st, en) ->
+    return timedRaw.mapIndexed { idx, tokItem ->
+        val tok = tokItem.text
+        val st = tokItem.startMs
+        val en = tokItem.endMs
         val clean = tok.lowercase().trim { !it.isLetter() }
         val hasPunct = tok.endsWith(",") || tok.endsWith("!") || tok.endsWith("?")
         val isLast = idx == timedRaw.lastIndex
@@ -1011,7 +1112,7 @@ private fun EditorialStage(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 96.dp),
+                .padding(start = 24.dp, end = 24.dp, top = 110.dp, bottom = 148.dp),
             contentAlignment = Alignment.Center
         ) {
             if (current == null || editorialWords.isEmpty()) {
@@ -1037,13 +1138,9 @@ private fun EditorialStage(
                     }
                 }
             } else {
-                val showRom = romanizeEnabled && !current.romanized.isNullOrBlank()
-                val secondaryOriginal = if (showRom) current.text else null
-
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     FlowRow(
                         modifier = Modifier
@@ -1064,16 +1161,6 @@ private fun EditorialStage(
                                 )
                             }
                         }
-                    }
-
-                    if (!secondaryOriginal.isNullOrBlank()) {
-                        Text(
-                            text = secondaryOriginal,
-                            color = Color.White.copy(alpha = 0.58f),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Center
-                        )
                     }
                 }
             }
@@ -1294,95 +1381,616 @@ private fun EditorialWordChip(
     }
 }
 
+private enum class MessageCardKind {
+    NONE,
+    ROUTE_MAP,
+    RADAR_MAP
+}
+
+private data class MessageBubbleEntry(
+    val lineIndex: Int,
+    val words: List<TimedLyricToken>,
+    val startMs: Long,
+    val endMs: Long,
+    val isRight: Boolean,
+    val cardKind: MessageCardKind,
+    val showTail: Boolean,
+    val extraTopGap: Boolean
+)
+
+private fun buildMessageEntries(
+    trackId: String,
+    lines: List<LyricLine>,
+    romanizeEnabled: Boolean
+): List<MessageBubbleEntry> {
+    if (lines.isEmpty()) return emptyList()
+    val seedBase = trackId.hashCode()
+    val sides = BooleanArray(lines.size)
+    val cards = Array(lines.size) { MessageCardKind.NONE }
+
+    var curSideRight = false
+    var burstRemaining = 1 // Line 0 starts on Left as a Route Maps Card
+    for (i in lines.indices) {
+        val prev = lines.getOrNull(i - 1)
+        val cur = lines[i]
+        val gap = if (prev != null) cur.startMs.toLong() - max(prev.startMs.toLong(), prev.endMs.toLong()) else 0L
+
+        val card = when {
+            i == 0 -> MessageCardKind.ROUTE_MAP
+            i >= 6 && i % 14 == 6 -> MessageCardKind.RADAR_MAP
+            i >= 14 && i % 14 == 0 -> MessageCardKind.ROUTE_MAP
+            else -> MessageCardKind.NONE
+        }
+        cards[i] = card
+
+        if (card != MessageCardKind.NONE) {
+            curSideRight = false
+            burstRemaining = 1
+        } else if (i > 0 && (burstRemaining <= 0 || gap >= 900L)) {
+            curSideRight = !curSideRight
+            val burstHash = abs(seedBase * 31 + i * 17)
+            burstRemaining = 1 + (burstHash % 3)
+        }
+        sides[i] = curSideRight
+        burstRemaining--
+    }
+
+    return lines.mapIndexed { idx, line ->
+        val next = lines.getOrNull(idx + 1)
+        val words = extractTimedLineWords(line, next?.startMs?.toLong(), romanizeEnabled)
+        val lStart = line.startMs.toLong()
+        val lEnd = max(lStart + 160L, words.lastOrNull()?.endMs ?: line.endMs.toLong())
+        val isRight = sides[idx]
+        val card = cards[idx]
+        val nextIsSameSideBubble = next != null && sides[idx + 1] == isRight && cards[idx + 1] == MessageCardKind.NONE
+        val showTail = card == MessageCardKind.NONE && !nextIsSameSideBubble
+        val prevCard = if (idx > 0) cards[idx - 1] else MessageCardKind.NONE
+        val extraTopGap = idx > 0 && (sides[idx - 1] != isRight || card != MessageCardKind.NONE || prevCard != MessageCardKind.NONE)
+
+        MessageBubbleEntry(
+            lineIndex = idx,
+            words = words,
+            startMs = lStart,
+            endMs = lEnd,
+            isRight = isRight,
+            cardKind = card,
+            showTail = showTail,
+            extraTopGap = extraTopGap
+        )
+    }
+}
+
+private fun countRevealedMessageWords(words: List<TimedLyricToken>, effPos: Long): Int {
+    if (words.isEmpty()) return 0
+    var count = 0
+    for (w in words) {
+        if (w.startMs <= effPos) count++ else break
+    }
+    return count.coerceAtLeast(1)
+}
+
 @Composable
 private fun MessagesStage(
     track: TrackInfo?,
     lines: List<LyricLine>,
-    activeIdx: Int,
+    positionMsFlow: StateFlow<Long>,
+    audioFrameFlow: StateFlow<AudioFrame?>,
+    isPlaying: Boolean,
+    offsetMs: Long,
+    lyricsSource: String?,
     palette: ColorPalette,
-    romanizeEnabled: Boolean
+    romanizeEnabled: Boolean,
+    isSolid: Boolean
 ) {
-    val accent = palette.accent.toComposeColor()
-    val visibleCount = if (activeIdx >= 0) (activeIdx + 1).coerceAtMost(lines.size) else 0
-    val visibleLines = lines.take(visibleCount)
-    val listState = rememberLazyListState()
+    val trackId = track?.id.orEmpty()
+    val rawPrimary = palette.primary.toComposeColor()
+    val rawAccent = palette.accent.toComposeColor()
+    val primaryWash = if (isSolid) lerp(Color(0xFF1F2716), rawPrimary, 0.28f) else lerp(Color(0xFF281A0E), rawPrimary, 0.45f)
+    val secondaryWash = if (isSolid) SonidoColors.SolidOliveLime else lerp(Color(0xFF102438), rawAccent, 0.35f)
 
-    LaunchedEffect(visibleLines.size) {
-        if (visibleLines.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(visibleLines.lastIndex) }
+    val smoothPosState = rememberSmoothPositionState(
+        positionMsFlow = positionMsFlow,
+        isPlaying = isPlaying,
+        trackId = trackId
+    )
+    val entries = remember(trackId, lines, romanizeEnabled) {
+        buildMessageEntries(trackId, lines, romanizeEnabled)
+    }
+    val activeIdx by remember(lines, offsetMs, trackId) {
+        derivedStateOf {
+            findActiveLyricLineIndex(lines, max(0L, smoothPosState.longValue + 80L - offsetMs))
+        }
+    }
+    val visibleCount = if (activeIdx >= 0) (activeIdx + 1).coerceAtMost(entries.size) else 0
+    val visibleEntries = remember(entries, visibleCount) { entries.take(visibleCount) }
+    val activeEntry = entries.getOrNull(activeIdx)
+
+    val activeRevealedWords by remember(activeEntry, offsetMs, trackId) {
+        derivedStateOf {
+            if (activeEntry == null) 0
+            else countRevealedMessageWords(
+                activeEntry.words,
+                max(0L, smoothPosState.longValue + 80L - offsetMs)
+            )
         }
     }
 
-    Column(
+    val showTypingBubble by remember(entries, activeIdx, offsetMs, trackId) {
+        derivedStateOf {
+            val eff = max(0L, smoothPosState.longValue + 80L - offsetMs)
+            val nextEntry = entries.getOrNull(activeIdx + 1)
+            val curEnd = activeEntry?.endMs ?: 0L
+            when {
+                nextEntry == null -> false
+                activeIdx < 0 -> nextEntry.startMs - eff in 1L..1600L
+                !nextEntry.isRight && nextEntry.cardKind == MessageCardKind.NONE ->
+                    (nextEntry.startMs - curEnd >= 1100L) && (nextEntry.startMs - eff in 1L..1350L)
+                else -> false
+            }
+        }
+    }
+
+    val timestampLabel = remember(trackId) {
+        "Today ${SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())}"
+    }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(visibleCount, activeRevealedWords, showTypingBubble) {
+        val totalItems = 1 + visibleEntries.size + (if (visibleCount == 0) 1 else 0) + (if (showTypingBubble) 1 else 0)
+        if (totalItems > 1) {
+            val lastIdx = totalItems - 1
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull { it.index == lastIdx }
+            if (lastVisible != null) {
+                val bottomLimit = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+                val overflow = (lastVisible.offset + lastVisible.size) - bottomLimit
+                if (overflow > 4) {
+                    runCatching {
+                        listState.animateScrollBy(
+                            value = overflow.toFloat(),
+                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 260f)
+                        )
+                    }
+                }
+            } else {
+                runCatching { listState.animateScrollToItem(lastIdx) }
+            }
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0D14))
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(top = 60.dp)
+            .background(if (isSolid) Color(0xFF0E100C) else Color(0xFF05070B))
     ) {
-        // Chat header bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = "${track?.artist ?: "Artist"} · iMessage Lyrics",
-                color = Color.White.copy(alpha = 0.56f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
+        EditorialAmbientWash(
+            audioFrameFlow = audioFrameFlow,
+            primaryWash = primaryWash,
+            secondaryWash = secondaryWash,
+            isSolid = isSolid
+        )
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.15f to Color.Transparent,
+                            0.27f to Color.Black,
+                            0.78f to Color.Black,
+                            0.94f to Color.Transparent,
+                            1.0f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                },
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 128.dp, bottom = 148.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            itemsIndexed(visibleLines, key = { idx, line -> "msg_${idx}_${line.startMs}" }) { idx, line ->
-                val isRight = idx % 2 == 1
-                val isLatest = idx == visibleLines.lastIndex
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (isRight) Arrangement.End else Arrangement.Start
+            item(key = "msg_timestamp") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = 290.dp)
-                            .clip(
-                                RoundedCornerShape(
-                                    topStart = 18.dp,
-                                    topEnd = 18.dp,
-                                    bottomStart = if (isRight) 18.dp else 4.dp,
-                                    bottomEnd = if (isRight) 4.dp else 18.dp
-                                )
-                            )
-                            .background(
-                                if (isRight) lerp(accent, Color(0xFF1D6CE0), 0.45f)
-                                else Color(0xFF1F2430)
-                            )
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    Text(
+                        text = timestampLabel,
+                        color = Color.White.copy(alpha = 0.48f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            if (visibleCount == 0) {
+                item(key = "msg_listening_intro") {
+                    MessageTextBubbleRow(
+                        isRight = false,
+                        showTail = !showTypingBubble,
+                        extraTopGap = false,
+                        isSolid = isSolid
                     ) {
-                        val showRom = romanizeEnabled && !line.romanized.isNullOrBlank()
                         Text(
-                            text = if (showRom) line.romanized!! else line.text,
+                            text = "Listening to ${track?.title ?: "Sonido"}...",
                             color = Color.White,
-                            fontSize = if (isLatest) 17.sp else 15.sp,
-                            fontWeight = if (isLatest) FontWeight.SemiBold else FontWeight.Normal
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
                         )
-                        if (showRom) {
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = line.text,
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 12.sp
+                    }
+                }
+            }
+
+            itemsIndexed(
+                items = visibleEntries,
+                key = { _, entry -> "msg_${entry.lineIndex}_${entry.startMs}" }
+            ) { idx, entry ->
+                val isCurrent = idx == visibleEntries.lastIndex
+                val wordCount = if (isCurrent) activeRevealedWords else entry.words.size
+                val shownWords = remember(entry, wordCount) { entry.words.take(wordCount) }
+
+                when (entry.cardKind) {
+                    MessageCardKind.NONE -> {
+                        MessageTextBubbleRow(
+                            isRight = entry.isRight,
+                            showTail = entry.showTail,
+                            extraTopGap = entry.extraTopGap,
+                            isSolid = isSolid
+                        ) {
+                            MessageWordFlowContent(
+                                entryKey = entry.lineIndex,
+                                words = shownWords
                             )
                         }
                     }
+
+                    MessageCardKind.ROUTE_MAP, MessageCardKind.RADAR_MAP -> {
+                        MessageMapRichCardRow(
+                            entry = entry,
+                            words = shownWords,
+                            sourceLabel = lyricsSource ?: "Sonido",
+                            artistName = track?.artist ?: "Unknown Artist",
+                            isActive = isCurrent
+                        )
+                    }
                 }
+            }
+
+            if (showTypingBubble) {
+                item(key = "msg_typing_indicator") {
+                    MessageTypingIndicatorRow(isSolid = isSolid)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MessageWordFlowContent(
+    entryKey: Int,
+    words: List<TimedLyricToken>
+) {
+    Column(
+        modifier = Modifier.animateContentSize(
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+        )
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            words.forEachIndexed { wIdx, w ->
+                key("mw_${entryKey}_$wIdx") {
+                    MessageAnimatedWord(text = w.text)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageAnimatedWord(text: String) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+
+    val alpha by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "msgWordAlpha"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (shown) 1f else 0.88f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "msgWordScale"
+    )
+
+    Text(
+        text = text,
+        color = Color.White,
+        fontSize = 16.5.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.graphicsLayer {
+            this.alpha = alpha
+            scaleX = scale
+            scaleY = scale
+        }
+    )
+}
+
+@Composable
+private fun MessageTextBubbleRow(
+    isRight: Boolean,
+    showTail: Boolean,
+    extraTopGap: Boolean,
+    isSolid: Boolean,
+    content: @Composable () -> Unit
+) {
+    val bubbleColor = when {
+        isRight -> Color(0xFF0A84FF)
+        isSolid -> Color(0xFF22251D)
+        else -> Color(0xFF23252B)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (extraTopGap) 8.dp else 0.dp),
+        horizontalArrangement = if (isRight) Arrangement.End else Arrangement.Start
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 286.dp)
+                .drawBehind {
+                    if (showTail) {
+                        val tailPath = Path().apply {
+                            val w = size.width
+                            val h = size.height
+                            if (isRight) {
+                                moveTo(w - 14.dp.toPx(), h - 2.dp.toPx())
+                                quadraticTo(w - 2.dp.toPx(), h, w + 5.dp.toPx(), h + 1.dp.toPx())
+                                quadraticTo(w - 1.dp.toPx(), h - 6.dp.toPx(), w - 2.dp.toPx(), h - 14.dp.toPx())
+                                lineTo(w - 14.dp.toPx(), h - 2.dp.toPx())
+                            } else {
+                                moveTo(14.dp.toPx(), h - 2.dp.toPx())
+                                quadraticTo(2.dp.toPx(), h, -5.dp.toPx(), h + 1.dp.toPx())
+                                quadraticTo(1.dp.toPx(), h - 6.dp.toPx(), 2.dp.toPx(), h - 14.dp.toPx())
+                                lineTo(14.dp.toPx(), h - 2.dp.toPx())
+                            }
+                            close()
+                        }
+                        drawPath(tailPath, color = bubbleColor)
+                    }
+                }
+                .clip(RoundedCornerShape(20.dp))
+                .background(bubbleColor)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun MessageTypingIndicatorRow(isSolid: Boolean) {
+    val bubbleColor = if (isSolid) Color(0xFF22251D) else Color(0xFF23252B)
+    val transition = rememberInfiniteTransition(label = "msgTyping")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "msgTypingPhase"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        horizontalArrangement = Arrangement.Start
+    ) {
+        Box(
+            modifier = Modifier
+                .drawBehind {
+                    val tailPath = Path().apply {
+                        val h = size.height
+                        moveTo(14.dp.toPx(), h - 2.dp.toPx())
+                        quadraticTo(2.dp.toPx(), h, -5.dp.toPx(), h + 1.dp.toPx())
+                        quadraticTo(1.dp.toPx(), h - 6.dp.toPx(), 2.dp.toPx(), h - 14.dp.toPx())
+                        close()
+                    }
+                    drawPath(tailPath, color = bubbleColor)
+                }
+                .clip(RoundedCornerShape(20.dp))
+                .background(bubbleColor)
+                .padding(horizontal = 14.dp, vertical = 11.dp)
+        ) {
+            Canvas(modifier = Modifier.width(34.dp).height(12.dp)) {
+                val r = 3.2.dp.toPx()
+                val cy = size.height / 2f
+                val step = 11.dp.toPx()
+                for (i in 0 until 3) {
+                    val wave = 0.5f + 0.5f * sin(phase - i * 0.9f)
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.34f + 0.54f * wave),
+                        radius = r * (0.86f + 0.18f * wave),
+                        center = Offset(r + 2.dp.toPx() + i * step, cy - wave * 1.4.dp.toPx())
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MessageMapRichCardRow(
+    entry: MessageBubbleEntry,
+    words: List<TimedLyricToken>,
+    sourceLabel: String,
+    artistName: String,
+    isActive: Boolean
+) {
+    val transition = rememberInfiniteTransition(label = "radarPulse")
+    val radarT by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2000),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "radarPulseT"
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (entry.extraTopGap) 8.dp else 0.dp),
+        horizontalArrangement = Arrangement.Start
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 296.dp)
+                .fillMaxWidth(0.84f)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xFF1A1D24))
+                .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+                .animateContentSize(spring(dampingRatio = 0.86f, stiffness = 360f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(106.dp)
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+
+                    // Dark Apple Maps style canvas
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            listOf(Color(0xFF182234), Color(0xFF121823))
+                        )
+                    )
+                    // Subtle river / park blocks
+                    drawRoundRect(
+                        color = Color(0xFF0E253D),
+                        topLeft = Offset(-w * 0.1f, h * 0.15f),
+                        size = Size(w * 0.48f, h * 0.34f),
+                        cornerRadius = CornerRadius(24.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = Color(0xFF1E293D),
+                        topLeft = Offset(w * 0.52f, h * 0.50f),
+                        size = Size(w * 0.44f, h * 0.42f),
+                        cornerRadius = CornerRadius(14.dp.toPx())
+                    )
+
+                    // Subtle street grid
+                    val gridColor = Color(0xFF28354C).copy(alpha = 0.65f)
+                    for (gx in 1..6) {
+                        val x = w * (gx / 7f)
+                        drawLine(gridColor, Offset(x, 0f), Offset(x - 16f, h), strokeWidth = 1.dp.toPx())
+                    }
+                    for (gy in 1..4) {
+                        val y = h * (gy / 5f)
+                        drawLine(gridColor, Offset(0f, y), Offset(w, y + 10f), strokeWidth = 1.dp.toPx())
+                    }
+
+                    if (entry.cardKind == MessageCardKind.ROUTE_MAP) {
+                        val p0 = Offset(w * 0.14f, h * 0.70f)
+                        val p1 = Offset(w * 0.34f, h * 0.48f)
+                        val p2 = Offset(w * 0.58f, h * 0.58f)
+                        val p3 = Offset(w * 0.78f, h * 0.34f)
+                        val route = Path().apply {
+                            moveTo(p0.x, p0.y)
+                            lineTo(p1.x, p1.y)
+                            lineTo(p2.x, p2.y)
+                            lineTo(p3.x, p3.y)
+                        }
+                        drawPath(
+                            path = route,
+                            color = Color(0xFF0A84FF).copy(alpha = 0.38f),
+                            style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = route,
+                            color = Color(0xFF3DA2FF),
+                            style = Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        // Start origin GPS ring
+                        drawCircle(color = Color.White, radius = 6.5.dp.toPx(), center = p0)
+                        drawCircle(color = Color(0xFF0A84FF), radius = 4.2.dp.toPx(), center = p0)
+                        // Destination red pin
+                        val pinCenter = Offset(p3.x, p3.y - 10.dp.toPx())
+                        drawCircle(color = Color(0xFFFF453A).copy(alpha = 0.28f), radius = 13.dp.toPx(), center = pinCenter)
+                        drawCircle(color = Color(0xFFFF453A), radius = 7.5.dp.toPx(), center = pinCenter)
+                        drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = pinCenter)
+                    } else {
+                        val center = Offset(w * 0.52f, h * 0.50f)
+                        val ring1 = ((radarT) % 1f)
+                        val ring2 = ((radarT + 0.5f) % 1f)
+                        val pulseBoost = if (isActive) 1f else 0.45f
+                        drawCircle(
+                            color = Color(0xFF0A84FF).copy(alpha = (1f - ring1) * 0.32f * pulseBoost),
+                            radius = (12f + ring1 * 34f).dp.toPx(),
+                            center = center,
+                            style = Stroke(width = 1.6.dp.toPx())
+                        )
+                        drawCircle(
+                            color = Color(0xFF0A84FF).copy(alpha = (1f - ring2) * 0.32f * pulseBoost),
+                            radius = (12f + ring2 * 34f).dp.toPx(),
+                            center = center,
+                            style = Stroke(width = 1.6.dp.toPx())
+                        )
+                        drawCircle(color = Color(0xFF0A84FF).copy(alpha = 0.22f), radius = 18.dp.toPx(), center = center)
+                        drawCircle(color = Color.White, radius = 7.5.dp.toPx(), center = center)
+                        drawCircle(color = Color(0xFF0A84FF), radius = 5.0.dp.toPx(), center = center)
+                    }
+                }
+
+                // Subtle Maps watermark badge bottom-left of map area
+                Text(
+                    text = "Maps",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    words.forEachIndexed { wIdx, w ->
+                        key("map_${entry.lineIndex}_$wIdx") {
+                            MessageAnimatedWord(text = w.text)
+                        }
+                    }
+                }
+                Text(
+                    text = "$sourceLabel · $artistName",
+                    color = Color.White.copy(alpha = 0.50f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -1483,7 +2091,7 @@ private fun CodeIdeStage(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 140.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             itemsIndexed(doc.lines, key = { idx, line -> "${codeLang.ext}_${idx}_${line.lineNo}" }) { idx, codeLine ->

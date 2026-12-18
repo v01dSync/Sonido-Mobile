@@ -82,6 +82,8 @@ pub struct DownloadedTrackItem {
     pub total_listened_ms: u64,
     pub last_accessed: u64,
     pub pinned: bool,
+    #[serde(default)]
+    pub lyrics_sync_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]

@@ -17,16 +17,18 @@ Prebuilt universal Android APKs (`arm64-v8a` + `x86_64`) are published on the **
   - **Liquid Glass *(Default)***: Real-time GPU `RenderEffect` refraction & optical lens distortion on Android 12+ (with translucent frosted fallback on older Android), fluid sliding navigation lens pill, stadium floating mini-player, full-bleed edge-to-edge Now Playing artwork, 3-wave harmonic contour scrubber, and blurred album-art Lyrics canvas.
   - **Solid Expressive**: Borderless olive-obsidian Material 3 Expressive tonal cards with vibrant chartreuse-lime (`#BFE854`) and cover-derived palettes, full-bleed cover art melting into tonal backgrounds, vertical-bar pill scrubber, and tonal squircle transport buttons.
   - **Dark & Light Themes**: Dark Mode enabled by default across all screens.
-- **Music Sources, DNS Resilience & Smart Offline Vault**
+- **Music Sources, Link Import, DNS Resilience & Offline Vault**
   - **YouTube Music & Spotify**: Account sign-in/sync (with automatic DoH `1.1.1.1` / `8.8.8.8` loopback bridge for restricted DNS environments), instant guest trending discovery feed on cold start, live debounced search, playlists, and **Auto-Add (`∞`)** endless radio.
+  - **Playlist & Track Link Import (`Library → Import` & `Settings`)**: Paste public or shared **YouTube**, **YouTube Music**, or **Spotify** playlist, album, or track links directly into your library (with full paginated track loading, optional one-click auto-download on import, and playlist removal).
+  - **Full-Playlist Downloads & Offline Synced Lyrics**: Download individual tracks, entire playlists, Liked Songs, or Up Next via a bounded concurrent queue with live progress/cancel controls and offline playlist snapshots. Downloads automatically fetch and preserve **word-synced** lyrics (falling back to **line-synced**) with **`WORD` / `LINE`** offline indicators.
   - **Progressive Streaming & Smart Cache**: Seamless audio playback with Media3 foreground service (`SonidoPlaybackService`), repeat-listen auto-caching thresholds (`1`–`5` plays), configurable storage caps (`500 MB`–`5 GB`), and local audio scanning (`FLAC`, `MP3`, `M4A`, `OGG`, `WAV`).
 - **64-bit Parametric AutoEQ & Graphic EQ**
   - Built-in presets (`Flat`, `Harman`, `Warm`, `Vocal`, `V-Shape`), AutoEQ Parametric `.txt` profile import, 49-point Bezier frequency response curve graph, Bass Shelf, Tilt, and Auto-Preamp headroom protection.
 - **Synced Lyrics & Cinema Stage**
   - Multi-provider lyrics resolution (`Auto`, `Apple TTML / BetterLyrics`, `LastWave`, `LyricsPlus`, `NetEase`, `LRCLIB`, `YouTube Music`).
-  - Smooth 60fps interpolated active word-by-word sweep with soft white bloom, gentle active-word float & sway, depth-of-field blur on inactive lines, animated `• • •` interlude dots, seamless transparent edge fade, timing offset controls (`±0.25s`), tap-to-seek, pinned bottom playback scrubber, and **Romanize** mode (word-synced romanized lyrics with original script underneath).
+  - Smooth 60fps interpolated active word-by-word sweep with soft white bloom, gentle active-word float & sway, depth-of-field blur on inactive lines, animated `• • •` interlude dots, seamless transparent edge fade, timing offset controls (`±0.25s`), tap-to-seek, pinned bottom playback scrubber, and **Romanize** mode.
   - **Cover-Page Inline Lyrics Peek**: Tap the Now Playing cover art in either Liquid Glass or Solid Expressive mode to preview live synced lyrics directly on the cover.
-  - **Cinema Stage**: 4 full-screen visualizers (`Constellation`, `Editorial`, `Messages`, `Code IDE`).
+  - **Cinema Stage**: 4 full-screen visualizers (`Constellation`, `Editorial`, `Messages` with iOS-style bubbles & Maps/Radar cards, `Code IDE`), detached two-capsule dock, clean romanized-only rendering with CJK/Japanese wrapping fixes, and one-tap Now Playing navigation from the bottom track capsule.
 - **Swipe Gestures**: Swipe up from Now Playing to open the **Up Next** queue drawer; swipe down to dismiss.
 
 ## Architecture

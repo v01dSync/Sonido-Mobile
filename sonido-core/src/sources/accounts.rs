@@ -64,7 +64,7 @@ pub struct DiscoveredSpotifyPlaylist {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct ImportedSpotifyPlaylist {
+pub struct ImportedPlaylist {
     id: String,
     kind: String, // "playlist" | "album" | "track"
     title: String,
@@ -72,6 +72,8 @@ pub struct ImportedSpotifyPlaylist {
     cover_url: Option<String>,
     tracks: Vec<TrackInfo>,
 }
+
+pub type ImportedSpotifyPlaylist = ImportedPlaylist;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -83,7 +85,9 @@ struct StoredAccounts {
     #[serde(default)]
     youtube_music: Option<YtmSession>,
     #[serde(default)]
-    imported_spotify_playlists: Vec<ImportedSpotifyPlaylist>,
+    imported_spotify_playlists: Vec<ImportedPlaylist>,
+    #[serde(default)]
+    imported_ytm_playlists: Vec<ImportedPlaylist>,
 }
 
 #[derive(Debug, Default)]
@@ -121,32 +125,25 @@ impl AccountsManager {
         }
         let mut init_playlists = Vec::new();
         let mut init_picks = Vec::new();
-        for imp in &stored.imported_spotify_playlists {
-            init_playlists.push(PlaylistSummary {
-                id: format!("imported:{}", imp.id),
-                provider: String::from("spotify"),
-                title: imp.title.clone(),
-                subtitle: imp.subtitle.clone(),
-                cover_url: imp.cover_url.clone(),
-                track_count: imp.tracks.len() as u32,
-                is_liked_songs: false,
-            });
-            for t in imp.tracks.iter().take(6) {
-                init_picks.push(t.clone());
-            }
+        append_imported_playlists(&stored.imported_spotify_playlists, "spotify", &mut init_playlists, &mut init_picks);
+        append_imported_playlists(&stored.imported_ytm_playlists, "ytm", &mut init_playlists, &mut init_picks);
+
+        let imp_sp_count = stored.imported_spotify_playlists.len() as u32;
+        let imp_ytm_count = stored.imported_ytm_playlists.len() as u32;
+        if imp_ytm_count > 0 {
+            runtime.ytm_status.playlist_count += imp_ytm_count;
         }
-        let imp_count = stored.imported_spotify_playlists.len() as u32;
         if let Some(ref sp) = stored.spotify {
             runtime.spotify_status = AccountProviderStatus {
                 connected: true,
                 display_name: sp.display_name.clone(),
                 handle: sp.handle.clone(),
                 avatar_url: sp.avatar_url.clone(),
-                playlist_count: imp_count,
+                playlist_count: imp_sp_count,
                 ..Default::default()
             };
-        } else if imp_count > 0 {
-            runtime.spotify_status.playlist_count = imp_count;
+        } else if imp_sp_count > 0 {
+            runtime.spotify_status.playlist_count = imp_sp_count;
         }
         runtime.playlists = init_playlists;
         runtime.home_picks = init_picks;
@@ -201,8 +198,29 @@ impl AccountsManager {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.stored.youtube_music = None;
             guard.ytm_status = AccountProviderStatus::default();
-            guard.playlists.retain(|p| p.provider != "ytm");
+            guard.ytm_status.playlist_count = guard.stored.imported_ytm_playlists.len() as u32;
+            guard.playlists.retain(|p| p.provider != "ytm" || p.id.starts_with("imported:"));
             guard.home_picks.retain(|t| t.source != "ytm");
+            let _ = save_stored_accounts(&self.store_path, &guard.stored);
+        }
+        self.payload()
+    }
+
+    pub fn remove_imported_playlist(&self, provider: &str, playlist_id: &str) -> SyncedLibraryPayload {
+        let raw_id = playlist_id.strip_prefix("imported:").unwrap_or(playlist_id);
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match provider {
+                "spotify" => {
+                    guard.stored.imported_spotify_playlists.retain(|p| p.id != raw_id);
+                }
+                "ytm" | "youtube" => {
+                    guard.stored.imported_ytm_playlists.retain(|p| p.id != raw_id);
+                }
+                _ => {}
+            }
+            let target_id = format!("imported:{raw_id}");
+            guard.playlists.retain(|p| !(p.provider == provider && p.id == target_id));
             let _ = save_stored_accounts(&self.store_path, &guard.stored);
         }
         self.payload()
@@ -542,27 +560,119 @@ impl AccountsManager {
         .await
     }
 
+    pub async fn import_playlist_link(
+        &self,
+        client: &reqwest::Client,
+        raw_url: &str,
+    ) -> Result<SyncedLibraryPayload, String> {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            return Err(String::from("Enter a Spotify or YouTube / YouTube Music playlist link."));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("spotify:") || lower.contains("spotify.com") || lower.contains("spotify.link") {
+            let resolved = if lower.contains("spotify.link") {
+                resolve_redirect_url(client, trimmed).await.unwrap_or_else(|| trimmed.to_string())
+            } else {
+                trimmed.to_string()
+            };
+            return self.import_spotify_link(client, &resolved).await;
+        }
+        if lower.contains("youtube.com") || lower.contains("youtu.be") {
+            return self.import_youtube_link(client, trimmed).await;
+        }
+        if parse_youtube_resource_url(trimmed).is_ok() {
+            return self.import_youtube_link(client, trimmed).await;
+        }
+        if parse_spotify_resource_url(trimmed).is_ok() {
+            return self.import_spotify_link(client, trimmed).await;
+        }
+        Err(String::from(
+            "Unsupported link. Paste a Spotify (open.spotify.com/...) or YouTube / YouTube Music playlist URL.",
+        ))
+    }
+
+    pub async fn import_youtube_link(
+        &self,
+        client: &reqwest::Client,
+        raw_url: &str,
+    ) -> Result<SyncedLibraryPayload, String> {
+        let (kind, id) = parse_youtube_resource_url(raw_url)?;
+        let ytm_opt = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.stored.youtube_music.clone()
+        };
+        let auth = ytm_opt.as_ref().map(|y| (y.cookie_header.as_str(), y.sapisid.as_str()));
+
+        let imported = match kind.as_str() {
+            "playlist" => fetch_public_or_auth_ytm_playlist(client, auth, &id).await?,
+            "track" => fetch_ytm_single_video_import(client, auth, &id).await?,
+            _ => return Err(String::from("Unsupported YouTube resource type.")),
+        };
+
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .stored
+                .imported_ytm_playlists
+                .retain(|p| p.id != imported.id);
+            guard.stored.imported_ytm_playlists.insert(0, imported);
+            let _ = save_stored_accounts(&self.store_path, &guard.stored);
+        }
+        Ok(self.sync_all(client).await)
+    }
+
     pub async fn import_spotify_link(
         &self,
         client: &reqwest::Client,
         raw_url: &str,
     ) -> Result<SyncedLibraryPayload, String> {
         let (kind, id) = parse_spotify_resource_url(raw_url)?;
-        let embed_url = format!("https://open.spotify.com/embed/{kind}/{id}");
-        let html = client
-            .get(&embed_url)
-            .header("User-Agent", BROWSER_UA)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|e| format!("Failed fetching Spotify link: {e}"))?
-            .error_for_status()
-            .map_err(|e| format!("Spotify link unavailable ({e}) — make sure it is public or shared."))?
-            .text()
-            .await
-            .map_err(|e| format!("Failed reading Spotify embed page: {e}"))?;
 
-        let mut imported = parse_spotify_embed_html(&kind, &id, &html)?;
+        // When Spotify is connected and importing a playlist, fetch the full paginated Web API playlist (>100 tracks).
+        let mut imported_opt: Option<ImportedPlaylist> = None;
+        if kind == "playlist" {
+            let sp_and_cid = {
+                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .stored
+                    .spotify
+                    .clone()
+                    .map(|sp| (sp, guard.stored.spotify_client_id.clone()))
+            };
+            if let Some((mut sp, cid)) = sp_and_cid {
+                if ensure_fresh_spotify(client, &mut sp, &cid).await.unwrap_or(false) {
+                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.stored.spotify = Some(sp.clone());
+                    let _ = save_stored_accounts(&self.store_path, &guard.stored);
+                }
+                if let Ok(full_pl) = fetch_full_spotify_playlist_for_import(client, &sp, &id).await {
+                    imported_opt = Some(full_pl);
+                }
+            }
+        }
+
+        let mut imported = match imported_opt {
+            Some(pl) => pl,
+            None => {
+                let embed_url = format!("https://open.spotify.com/embed/{kind}/{id}");
+                let html = client
+                    .get(&embed_url)
+                    .header("User-Agent", BROWSER_UA)
+                    .timeout(Duration::from_secs(15))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Failed fetching Spotify link: {e}"))?
+                    .error_for_status()
+                    .map_err(|e| format!("Spotify link unavailable ({e}) — make sure it is public or shared."))?
+                    .text()
+                    .await
+                    .map_err(|e| format!("Failed reading Spotify embed page: {e}"))?;
+
+                parse_spotify_embed_html(&kind, &id, &html)?
+            }
+        };
+
         enrich_spotify_tracks_artwork(client, imported.cover_url.as_deref(), &mut imported.tracks).await;
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -577,13 +687,14 @@ impl AccountsManager {
     }
 
     pub async fn sync_all(&self, client: &reqwest::Client) -> SyncedLibraryPayload {
-        let (ytm_opt, sp_opt, sp_client_id, mut imported_sp) = {
+        let (ytm_opt, sp_opt, sp_client_id, mut imported_sp, imported_ytm) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (
                 guard.stored.youtube_music.clone(),
                 guard.stored.spotify.clone(),
                 guard.stored.spotify_client_id.clone(),
                 guard.stored.imported_spotify_playlists.clone(),
+                guard.stored.imported_ytm_playlists.clone(),
             )
         };
 
@@ -606,27 +717,17 @@ impl AccountsManager {
         let mut ytm_picks: Vec<TrackInfo> = Vec::new();
         let mut spotify_picks: Vec<TrackInfo> = Vec::new();
 
-        // Always include persisted Spotify imported playlists/albums
-        let mut imported_sp_count = 0_u32;
-        for imp in &imported_sp {
-            imported_sp_count += 1;
-            new_playlists.push(PlaylistSummary {
-                id: format!("imported:{}", imp.id),
-                provider: String::from("spotify"),
-                title: imp.title.clone(),
-                subtitle: imp.subtitle.clone(),
-                cover_url: imp.cover_url.clone(),
-                track_count: imp.tracks.len() as u32,
-                is_liked_songs: false,
-            });
-            spotify_picks.extend(imp.tracks.iter().cloned());
-        }
+        // Always include persisted Spotify & YouTube imported playlists/albums
+        let imported_sp_count = imported_sp.len() as u32;
+        append_imported_playlists(&imported_sp, "spotify", &mut new_playlists, &mut spotify_picks);
+        let imported_ytm_count = imported_ytm.len() as u32;
+        append_imported_playlists(&imported_ytm, "ytm", &mut new_playlists, &mut ytm_picks);
 
         // 1. Sync YouTube Music if connected
         if let Some(ytm) = ytm_opt {
             match sync_ytm_account_library(client, &ytm).await {
                 Ok((pls, liked_count, picks)) => {
-                    let pl_count = pls.len() as u32;
+                    let pl_count = pls.len() as u32 + imported_ytm_count;
                     new_playlists.extend(pls);
                     ytm_picks.extend(picks);
                     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -638,9 +739,13 @@ impl AccountsManager {
                 }
                 Err(e) => {
                     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.ytm_status.playlist_count = imported_ytm_count;
                     guard.ytm_status.last_error = Some(e);
                 }
             }
+        } else if imported_ytm_count > 0 {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.ytm_status.playlist_count = imported_ytm_count;
         }
 
         // 2. Sync Spotify if connected (respecting 429 cooldown so we don't spam api.spotify.com)
@@ -961,6 +1066,28 @@ impl AccountsManager {
                 fetch_spotify_playlist_tracks(client, &sp, playlist_id).await
             }
             "ytm" => {
+                if let Some(raw_id) = playlist_id.strip_prefix("imported:") {
+                    let imp_opt = {
+                        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .stored
+                            .imported_ytm_playlists
+                            .iter()
+                            .find(|p| p.id == raw_id)
+                            .cloned()
+                    };
+                    if let Some(imp) = imp_opt {
+                        return Ok(imp.tracks);
+                    }
+                    // Fallback: re-fetch public playlist if missing from store
+                    let ytm_opt = {
+                        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.stored.youtube_music.clone()
+                    };
+                    let auth = ytm_opt.as_ref().map(|y| (y.cookie_header.as_str(), y.sapisid.as_str()));
+                    let imp = fetch_public_or_auth_ytm_playlist(client, auth, raw_id).await?;
+                    return Ok(imp.tracks);
+                }
                 let ytm = {
                     let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     guard
@@ -1841,7 +1968,7 @@ async fn fetch_spotify_playlist_tracks(
         ))
     };
 
-    for _ in 0..4 {
+    for _ in 0..20 {
         let Some(url) = next_url.take() else { break };
         let v = spotify_get_json(client, session, &url).await?;
         if let Some(items) = v.get("items").and_then(|i| i.as_array()) {
@@ -1986,25 +2113,29 @@ pub fn parse_spotify_track_json(v: &Value) -> Option<TrackInfo> {
 // YouTube Music Authenticated InnerTube Client
 // ---------------------------------------------------------------------------
 
-async fn ytm_auth_post(
+async fn ytm_innertube_post(
     client: &reqwest::Client,
     endpoint: &str,
-    cookie_header: &str,
-    sapisid: &str,
+    auth_opt: Option<(&str, &str)>,
     body: Value,
 ) -> Result<Value, String> {
     let url = format!("https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
-    let auth = build_sapisidhash(sapisid, now_secs());
-
-    let resp = client
+    let mut req = client
         .post(&url)
         .header("User-Agent", BROWSER_UA)
         .header("Origin", YTM_ORIGIN)
         .header("Referer", "https://music.youtube.com/")
-        .header("X-Origin", YTM_ORIGIN)
-        .header("X-Goog-AuthUser", "0")
-        .header("Cookie", cookie_header)
-        .header("Authorization", auth)
+        .header("X-Origin", YTM_ORIGIN);
+
+    if let Some((cookie_header, sapisid)) = auth_opt {
+        let auth = build_sapisidhash(sapisid, now_secs());
+        req = req
+            .header("X-Goog-AuthUser", "0")
+            .header("Cookie", cookie_header)
+            .header("Authorization", auth);
+    }
+
+    let resp = req
         .json(&body)
         .timeout(Duration::from_secs(14))
         .send()
@@ -2018,6 +2149,16 @@ async fn ytm_auth_post(
     resp.json::<Value>()
         .await
         .map_err(|e| format!("YouTube Music JSON parse failed: {e}"))
+}
+
+async fn ytm_auth_post(
+    client: &reqwest::Client,
+    endpoint: &str,
+    cookie_header: &str,
+    sapisid: &str,
+    body: Value,
+) -> Result<Value, String> {
+    ytm_innertube_post(client, endpoint, Some((cookie_header, sapisid)), body).await
 }
 
 fn ytm_context() -> Value {
@@ -2147,9 +2288,27 @@ async fn fetch_ytm_playlist_tracks(
     ytm: &YtmSession,
     browse_id: &str,
 ) -> Result<Vec<TrackInfo>, String> {
+    let (_meta, tracks) = fetch_ytm_playlist_with_meta(
+        client,
+        Some((ytm.cookie_header.as_str(), ytm.sapisid.as_str())),
+        browse_id,
+    )
+    .await?;
+    Ok(tracks)
+}
+
+async fn fetch_ytm_playlist_with_meta(
+    client: &reqwest::Client,
+    auth_opt: Option<(&str, &str)>,
+    browse_id: &str,
+) -> Result<(Option<(String, Option<String>, Option<String>)>, Vec<TrackInfo>), String> {
     let normalized_id = if browse_id.starts_with("FEmusic_") || browse_id.starts_with("VL") {
         browse_id.to_string()
-    } else if browse_id.starts_with("PL") || browse_id.starts_with("LM") || browse_id.starts_with("RD") {
+    } else if browse_id.starts_with("PL")
+        || browse_id.starts_with("LM")
+        || browse_id.starts_with("RD")
+        || browse_id.starts_with("OLAK")
+    {
         format!("VL{browse_id}")
     } else {
         browse_id.to_string()
@@ -2159,9 +2318,33 @@ async fn fetch_ytm_playlist_tracks(
         "context": ytm_context(),
         "browseId": normalized_id
     });
-    let root = ytm_auth_post(client, "browse", &ytm.cookie_header, &ytm.sapisid, body).await?;
+    let root = ytm_innertube_post(client, "browse", auth_opt, body).await?;
+    let meta = extract_ytm_playlist_header(&root);
+
     let mut tracks = Vec::new();
     collect_ytm_tracks(&root, &mut tracks);
+
+    let mut next_cont = extract_ytm_continuation(&root);
+    let mut seen_cont = HashSet::new();
+    for _ in 0..20 {
+        let Some(token) = next_cont.take() else { break };
+        if !seen_cont.insert(token.clone()) {
+            break;
+        }
+        let cont_body = json!({
+            "context": ytm_context(),
+            "continuation": token
+        });
+        let Ok(page) = ytm_innertube_post(client, "browse", auth_opt, cont_body).await else {
+            break;
+        };
+        let before = tracks.len();
+        collect_ytm_tracks(&page, &mut tracks);
+        if tracks.len() == before {
+            break;
+        }
+        next_cont = extract_ytm_continuation(&page);
+    }
 
     // Deduplicate by videoId while preserving order
     let mut seen = HashSet::new();
@@ -2169,7 +2352,160 @@ async fn fetch_ytm_playlist_tracks(
         let key = t.source_id.as_deref().unwrap_or(&t.id).to_string();
         seen.insert(key)
     });
+    Ok((meta, tracks))
+}
+
+async fn fetch_public_or_auth_ytm_playlist(
+    client: &reqwest::Client,
+    auth_opt: Option<(&str, &str)>,
+    raw_list_id: &str,
+) -> Result<ImportedPlaylist, String> {
+    let clean_id = raw_list_id.strip_prefix("VL").unwrap_or(raw_list_id);
+    let (meta, mut tracks) = fetch_ytm_playlist_with_meta(client, auth_opt, clean_id).await?;
+
+    // Fallback for regular YouTube playlists that don't surface under music.youtube.com WEB_REMIX
+    if tracks.is_empty() {
+        if let Ok(yt_tracks) = fetch_www_youtube_playlist(client, clean_id).await {
+            tracks = yt_tracks;
+        }
+    }
+
+    if tracks.is_empty() {
+        return Err(String::from(
+            "No tracks found in that YouTube playlist. Make sure it is public or unlisted.",
+        ));
+    }
+
+    let (title, subtitle, cover_url) = meta.unwrap_or_else(|| {
+        (
+            String::from("YouTube Playlist"),
+            Some(String::from("Imported YouTube playlist")),
+            tracks.first().and_then(|t| t.cover_url.clone()),
+        )
+    });
+    let final_cover = cover_url.or_else(|| tracks.first().and_then(|t| t.cover_url.clone()));
+
+    Ok(ImportedPlaylist {
+        id: clean_id.to_string(),
+        kind: String::from("playlist"),
+        title,
+        subtitle: subtitle.or_else(|| Some(format!("Imported YouTube · {} tracks", tracks.len()))),
+        cover_url: final_cover,
+        tracks,
+    })
+}
+
+async fn fetch_www_youtube_playlist(
+    client: &reqwest::Client,
+    list_id: &str,
+) -> Result<Vec<TrackInfo>, String> {
+    let browse_id = if list_id.starts_with("VL") {
+        list_id.to_string()
+    } else {
+        format!("VL{list_id}")
+    };
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20241126.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "browseId": browse_id
+    });
+    let resp = client
+        .post("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
+        .header("User-Agent", BROWSER_UA)
+        .header("Origin", "https://www.youtube.com")
+        .header("Referer", "https://www.youtube.com/")
+        .json(&body)
+        .timeout(Duration::from_secs(14))
+        .send()
+        .await
+        .map_err(|e| format!("YouTube playlist fetch failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("YouTube HTTP {}", resp.status()));
+    }
+    let root: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("YouTube playlist JSON parse failed: {e}"))?;
+    let mut tracks = Vec::new();
+    collect_ytm_tracks(&root, &mut tracks);
+    let mut seen = HashSet::new();
+    tracks.retain(|t| seen.insert(t.id.clone()));
     Ok(tracks)
+}
+
+async fn fetch_ytm_single_video_import(
+    client: &reqwest::Client,
+    auth_opt: Option<(&str, &str)>,
+    video_id: &str,
+) -> Result<ImportedPlaylist, String> {
+    let body = json!({
+        "context": ytm_context(),
+        "videoId": video_id
+    });
+    let root = ytm_innertube_post(client, "next", auth_opt, body).await?;
+    let mut tracks = Vec::new();
+    collect_ytm_tracks(&root, &mut tracks);
+    let picked = tracks
+        .into_iter()
+        .find(|t| t.source_id.as_deref() == Some(video_id))
+        .ok_or_else(|| String::from("Could not resolve track details for that YouTube link."))?;
+    let title = picked.title.clone();
+    let cover_url = picked.cover_url.clone();
+    let subtitle = Some(format!("Imported track · {}", picked.artist));
+    Ok(ImportedPlaylist {
+        id: video_id.to_string(),
+        kind: String::from("track"),
+        title,
+        subtitle,
+        cover_url,
+        tracks: vec![picked],
+    })
+}
+
+async fn fetch_full_spotify_playlist_for_import(
+    client: &reqwest::Client,
+    session: &SpotifySession,
+    playlist_id: &str,
+) -> Result<ImportedPlaylist, String> {
+    let meta_url = format!(
+        "https://api.spotify.com/v1/playlists/{}?fields=name,description,images,owner(display_name)",
+        url_encode(playlist_id)
+    );
+    let meta = spotify_get_json(client, session, &meta_url).await?;
+    let title = meta
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Spotify Playlist")
+        .to_string();
+    let owner = meta
+        .pointer("/owner/display_name")
+        .and_then(|v| v.as_str())
+        .map(|s| format!("By {s}"));
+    let cover_url = meta
+        .get("images")
+        .and_then(|i| i.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|img| img.get("url"))
+        .and_then(|u| u.as_str())
+        .map(|s| s.to_string());
+    let tracks = fetch_spotify_playlist_tracks(client, session, playlist_id).await?;
+    if tracks.is_empty() {
+        return Err(String::from("Empty Spotify playlist."));
+    }
+    Ok(ImportedPlaylist {
+        id: playlist_id.to_string(),
+        kind: String::from("playlist"),
+        title,
+        subtitle: owner.or_else(|| Some(format!("Spotify · {} tracks", tracks.len()))),
+        cover_url,
+        tracks,
+    })
 }
 
 pub fn parse_ytm_library_playlists(root: &Value) -> Vec<PlaylistSummary> {
@@ -2790,6 +3126,16 @@ fn collect_ytm_tracks(v: &Value, out: &mut Vec<TrackInfo>) {
                     out.push(t);
                 }
             }
+            if let Some(panel) = map.get("playlistPanelVideoRenderer") {
+                if let Some(t) = parse_yt_panel_or_video_renderer(panel) {
+                    out.push(t);
+                }
+            }
+            if let Some(pv) = map.get("playlistVideoRenderer") {
+                if let Some(t) = parse_yt_panel_or_video_renderer(pv) {
+                    out.push(t);
+                }
+            }
             for val in map.values() {
                 collect_ytm_tracks(val, out);
             }
@@ -2801,6 +3147,187 @@ fn collect_ytm_tracks(v: &Value, out: &mut Vec<TrackInfo>) {
         }
         _ => {}
     }
+}
+
+fn parse_yt_panel_or_video_renderer(r: &Value) -> Option<TrackInfo> {
+    let video_id = r.get("videoId").and_then(|s| s.as_str())?.trim();
+    if video_id.is_empty() {
+        return None;
+    }
+    let title = r.get("title").and_then(extract_runs_text)?;
+    let artist = r
+        .get("shortBylineText")
+        .or_else(|| r.get("longBylineText"))
+        .and_then(extract_runs_text)
+        .unwrap_or_else(|| String::from("YouTube"));
+    let duration_ms = r
+        .get("lengthText")
+        .and_then(extract_runs_text)
+        .and_then(|s| parse_mm_ss_ms(&s))
+        .unwrap_or(0);
+    let cover_url = extract_best_thumbnail(r.get("thumbnail"));
+    Some(TrackInfo {
+        id: format!("ytm_{video_id}"),
+        path: String::new(),
+        title,
+        artist,
+        album: String::from("YouTube"),
+        duration_ms,
+        cover_data_url: None,
+        cover_url,
+        source: String::from("ytm"),
+        source_id: Some(video_id.to_string()),
+        is_demo: false,
+        cached: false,
+    })
+}
+
+fn append_imported_playlists(
+    list: &[ImportedPlaylist],
+    provider: &str,
+    out_playlists: &mut Vec<PlaylistSummary>,
+    out_picks: &mut Vec<TrackInfo>,
+) {
+    for imp in list {
+        out_playlists.push(PlaylistSummary {
+            id: format!("imported:{}", imp.id),
+            provider: provider.to_string(),
+            title: imp.title.clone(),
+            subtitle: imp.subtitle.clone(),
+            cover_url: imp.cover_url.clone(),
+            track_count: imp.tracks.len() as u32,
+            is_liked_songs: false,
+        });
+        for t in imp.tracks.iter().take(6) {
+            out_picks.push(t.clone());
+        }
+    }
+}
+
+fn extract_ytm_continuation(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => {
+            if let Some(token) = map
+                .get("nextContinuationData")
+                .and_then(|c| c.get("continuation"))
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                return Some(token.to_string());
+            }
+            if let Some(token) = map
+                .get("continuationCommand")
+                .and_then(|c| c.get("token"))
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                return Some(token.to_string());
+            }
+            for val in map.values() {
+                if let Some(found) = extract_ytm_continuation(val) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(extract_ytm_continuation),
+        _ => None,
+    }
+}
+
+fn extract_ytm_playlist_header(root: &Value) -> Option<(String, Option<String>, Option<String>)> {
+    fn find_header(v: &Value) -> Option<(String, Option<String>, Option<String>)> {
+        match v {
+            Value::Object(map) => {
+                for key in [
+                    "musicResponsiveHeaderRenderer",
+                    "musicDetailHeaderRenderer",
+                    "playlistHeaderRenderer",
+                ] {
+                    if let Some(h) = map.get(key) {
+                        if let Some(title) = h.get("title").and_then(extract_runs_text) {
+                            let sub = h
+                                .get("subtitle")
+                                .or_else(|| h.get("secondSubtitle"))
+                                .or_else(|| h.get("ownerText"))
+                                .and_then(extract_runs_text);
+                            let cover = extract_best_thumbnail(
+                                h.get("thumbnail").or_else(|| h.get("playlistHeaderBanner")),
+                            );
+                            return Some((title, sub, cover));
+                        }
+                    }
+                }
+                for val in map.values() {
+                    if let Some(found) = find_header(val) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(arr) => arr.iter().find_map(find_header),
+            _ => None,
+        }
+    }
+    find_header(root)
+}
+
+async fn resolve_redirect_url(client: &reqwest::Client, url: &str) -> Option<String> {
+    let resp = client
+        .get(url)
+        .header("User-Agent", BROWSER_UA)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    Some(resp.url().to_string())
+}
+
+fn extract_query_param(url: &str, target: &str) -> Option<String> {
+    let query = url.split('?').nth(1)?.split('#').next()?;
+    for pair in query.split('&') {
+        let mut kv = pair.splitn(2, '=');
+        let k = kv.next()?.trim();
+        let v = kv.next().unwrap_or("").trim();
+        if k.eq_ignore_ascii_case(target) && !v.is_empty() {
+            return Some(url_decode(v));
+        }
+    }
+    None
+}
+
+pub fn parse_youtube_resource_url(raw: &str) -> Result<(String, String), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("Enter a YouTube or YouTube Music playlist URL."));
+    }
+    if let Some(list_id) = extract_query_param(trimmed, "list") {
+        if !list_id.is_empty() {
+            return Ok((String::from("playlist"), list_id));
+        }
+    }
+    if let Some(vid) = extract_query_param(trimmed, "v") {
+        if !vid.is_empty() {
+            return Ok((String::from("track"), vid));
+        }
+    }
+    if let Some(idx) = trimmed.find("youtu.be/") {
+        let rest = &trimmed[idx + "youtu.be/".len()..];
+        let vid = rest.split(['?', '#', '/']).next().unwrap_or("").trim();
+        if !vid.is_empty() {
+            return Ok((String::from("track"), vid.to_string()));
+        }
+    }
+    // Raw YouTube playlist ID pasted directly (e.g. PL..., OLAK..., VLPL...)
+    if (trimmed.starts_with("PL") || trimmed.starts_with("OLAK") || trimmed.starts_with("VL"))
+        && !trimmed.contains('/')
+        && !trimmed.contains(' ')
+    {
+        return Ok((String::from("playlist"), trimmed.to_string()));
+    }
+    Err(String::from(
+        "Could not recognize YouTube URL. Expected a playlist link like https://music.youtube.com/playlist?list=...",
+    ))
 }
 
 fn is_station_or_non_song(title: &str, subtitle: &str, artist: &str, playlist_id: Option<&str>) -> bool {
@@ -3526,6 +4053,7 @@ mod tests {
                 avatar_url: None,
             }),
             imported_spotify_playlists: Vec::new(),
+            imported_ytm_playlists: Vec::new(),
         };
         save_stored_accounts(&path, &stored).unwrap();
         let loaded = load_stored_accounts(&path).unwrap();

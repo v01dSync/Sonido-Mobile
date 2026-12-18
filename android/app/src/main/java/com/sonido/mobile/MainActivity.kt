@@ -144,6 +144,8 @@ private fun SonidoAppShell(
     val eqState by repo.eqState.collectAsState()
     val resolverStatus by repo.resolverStatus.collectAsState()
     val downloads by repo.downloads.collectAsState()
+    val batchDownload by repo.batchDownload.collectAsState()
+    val offlinePlaylistKeys by repo.offlinePlaylistKeys.collectAsState()
     val localTracks by repo.localTracks.collectAsState()
     val queue by repo.queue.collectAsState()
     val queueIndex by repo.queueIndex.collectAsState()
@@ -153,6 +155,24 @@ private fun SonidoAppShell(
     val likedIds by repo.likedIds.collectAsState()
     val statusMessage by repo.statusMessage.collectAsState()
 
+    val offlineLyricsByTrackKey = remember(downloads) {
+        buildMap {
+            for (item in downloads) {
+                val mode = item.lyricsSyncMode ?: continue
+                put(item.track.id, mode)
+                item.track.sourceId?.let { put(it, mode) }
+            }
+        }
+    }
+    val downloadedTrackIds = remember(downloads) {
+        buildSet {
+            for (item in downloads) {
+                add(item.track.id)
+                item.track.sourceId?.let { add(it) }
+            }
+        }
+    }
+
     var currentTab by remember { mutableStateOf(MainTab.FEED) }
     var collectionTab by remember { mutableStateOf(CollectionTab.QUEUE) }
     var showVaultCollection by remember { mutableStateOf(false) }
@@ -161,6 +181,7 @@ private fun SonidoAppShell(
     var activePlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var playlistTracks by remember { mutableStateOf<List<TrackInfo>>(emptyList()) }
     var playlistLoading by remember { mutableStateOf(false) }
+    var importingPlaylistLink by remember { mutableStateOf(false) }
 
     var showNowPlaying by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
@@ -301,11 +322,19 @@ private fun SonidoAppShell(
 
             activePlaylist != null -> {
                 val pl = activePlaylist!!
+                val liveTracks = remember(playlistTracks, downloadedTrackIds) {
+                    playlistTracks.map { tr ->
+                        val isCached = tr.cached ||
+                            tr.id in downloadedTrackIds ||
+                            (tr.sourceId != null && tr.sourceId in downloadedTrackIds)
+                        if (isCached == tr.cached) tr else tr.copy(cached = isCached)
+                    }
+                }
                 CollectionScreen(
                     title = pl.title,
                     subtitle = "${pl.provider.uppercase()} · ${pl.subtitle ?: "${pl.trackCount} tracks"}",
                     coverUrl = pl.coverUrl,
-                    tracks = playlistTracks,
+                    tracks = liveTracks,
                     activeTrackId = activeTrackId,
                     palette = palette,
                     loading = playlistLoading,
@@ -315,7 +344,25 @@ private fun SonidoAppShell(
                     onShufflePlay = { list -> shuffleAndPlay(list) },
                     onTrackClick = { list, idx -> repo.playFromQueue(list, idx) },
                     onTrackMore = { sheetTrack = it },
-                    onDownloadAll = { list -> list.take(25).forEach { repo.downloadTrackAsync(it) } }
+                    onDownloadAll = { list ->
+                        repo.downloadPlaylistTracks(
+                            batchId = pl.id,
+                            title = pl.title,
+                            tracks = list,
+                            provider = pl.provider,
+                            playlistId = pl.id
+                        )
+                    },
+                    onCancelDownload = { repo.cancelBatchDownload() },
+                    batchDownload = batchDownload?.takeIf { it.batchId == pl.id || it.isRunning },
+                    offlineLyricsByTrackKey = offlineLyricsByTrackKey,
+                    onRemovePlaylist = if (pl.id.startsWith("imported:")) {
+                        {
+                            repo.removeImportedPlaylist(pl.provider, pl.id)
+                            activePlaylist = null
+                            Toast.makeText(context, "Removed ${pl.title}", Toast.LENGTH_SHORT).show()
+                        }
+                    } else null
                 )
             }
 
@@ -372,6 +419,9 @@ private fun SonidoAppShell(
                     downloadsCount = downloads.size,
                     likedCount = likedTracks.size,
                     localCount = localTracks.size,
+                    offlinePlaylistKeys = offlinePlaylistKeys,
+                    batchDownload = batchDownload,
+                    importingLink = importingPlaylistLink,
                     onOpenVaultTab = { newTab ->
                         collectionTab = newTab
                         if (newTab == CollectionTab.LOCAL && localTracks.isEmpty()) {
@@ -380,6 +430,66 @@ private fun SonidoAppShell(
                         showVaultCollection = true
                     },
                     onOpenPlaylist = { openPlaylist(it) },
+                    onDownloadPlaylist = { pl ->
+                        scope.launch {
+                            Toast.makeText(context, "Fetching tracks for ${pl.title}...", Toast.LENGTH_SHORT).show()
+                            val fetched = withContext(Dispatchers.IO) {
+                                runCatching { repo.loadPlaylistTracks(pl.provider, pl.id) }
+                            }
+                            fetched.onSuccess { list ->
+                                repo.downloadPlaylistTracks(
+                                    batchId = pl.id,
+                                    title = pl.title,
+                                    tracks = list,
+                                    provider = pl.provider,
+                                    playlistId = pl.id
+                                )
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Failed loading playlist", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onCancelBatchDownload = { repo.cancelBatchDownload() },
+                    onImportPlaylistLink = { url, downloadAfter ->
+                        scope.launch {
+                            importingPlaylistLink = true
+                            val prevIds = library.playlists.map { "${it.provider}:${it.id}" }.toSet()
+                            repo.importPlaylistLinkSync(url)
+                                .onSuccess { payload ->
+                                    val added = payload.playlists.firstOrNull {
+                                        "${it.provider}:${it.id}" !in prevIds && it.id.startsWith("imported:")
+                                    } ?: payload.playlists.firstOrNull { it.id.startsWith("imported:") }
+                                    Toast.makeText(
+                                        context,
+                                        added?.let { "Imported ${it.title} (${it.trackCount} tracks)" } ?: "Playlist imported",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    if (downloadAfter && added != null) {
+                                        val loaded = withContext(Dispatchers.IO) {
+                                            runCatching { repo.loadPlaylistTracks(added.provider, added.id) }
+                                                .getOrDefault(emptyList())
+                                        }
+                                        if (loaded.isNotEmpty()) {
+                                            repo.downloadPlaylistTracks(
+                                                batchId = added.id,
+                                                title = added.title,
+                                                tracks = loaded,
+                                                provider = added.provider,
+                                                playlistId = added.id
+                                            )
+                                        }
+                                    }
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "Import failed", Toast.LENGTH_LONG).show()
+                                }
+                            importingPlaylistLink = false
+                        }
+                    },
+                    onRemoveImportedPlaylist = { pl ->
+                        repo.removeImportedPlaylist(pl.provider, pl.id)
+                        Toast.makeText(context, "Removed ${pl.title}", Toast.LENGTH_SHORT).show()
+                    },
                     onPlayLiked = {
                         if (likedTracks.isNotEmpty()) repo.playFromQueue(likedTracks, 0)
                         else {
@@ -423,6 +533,18 @@ private fun SonidoAppShell(
                     onShufflePlay = { list -> shuffleAndPlay(list) },
                     onTrackClick = { list, idx -> repo.playFromQueue(list, idx) },
                     onTrackMore = { sheetTrack = it },
+                    onDownloadAll = if (collectionTab == CollectionTab.LIKED || collectionTab == CollectionTab.QUEUE) {
+                        { list ->
+                            repo.downloadPlaylistTracks(
+                                batchId = "vault_${collectionTab.name}",
+                                title = tabTitle,
+                                tracks = list
+                            )
+                        }
+                    } else null,
+                    onCancelDownload = { repo.cancelBatchDownload() },
+                    batchDownload = batchDownload?.takeIf { it.batchId == "vault_${collectionTab.name}" || it.isRunning },
+                    offlineLyricsByTrackKey = offlineLyricsByTrackKey,
                     onRemoveDownloadOrQueue = when (collectionTab) {
                         CollectionTab.QUEUE -> { idx, _ -> repo.removeFromQueue(idx) }
                         CollectionTab.DOWNLOADS -> { _, track ->
@@ -461,9 +583,9 @@ private fun SonidoAppShell(
                     onSyncAccounts = { repo.syncAccountsAsync() },
                     onImportSpotifyLink = { url ->
                         scope.launch {
-                            repo.importSpotifyLinkSync(url)
-                                .onSuccess { Toast.makeText(context, "Spotify link imported", Toast.LENGTH_SHORT).show() }
-                                .onFailure { Toast.makeText(context, it.message ?: "Import failed", Toast.LENGTH_SHORT).show() }
+                            repo.importPlaylistLinkSync(url)
+                                .onSuccess { Toast.makeText(context, "Playlist link imported", Toast.LENGTH_SHORT).show() }
+                                .onFailure { Toast.makeText(context, it.message ?: "Import failed", Toast.LENGTH_LONG).show() }
                         }
                     },
                     onSetDownloadConfig = { bytes, plays -> repo.setDownloadConfig(bytes, plays) },
@@ -622,6 +744,10 @@ private fun SonidoAppShell(
                 romanizeEnabled = romanizeLyrics,
                 onTogglePlayPause = { repo.togglePlayPause() },
                 onNext = { repo.nextTrack(isAuto = false) },
+                onOpenNowPlaying = {
+                    showCinema = false
+                    showNowPlaying = true
+                },
                 onClose = { showCinema = false }
             )
         }

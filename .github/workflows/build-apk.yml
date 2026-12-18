@@ -258,7 +258,10 @@ jobs:
             echo '```'
             echo ""
 
-            PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v' | grep -vxF "$RELEASE_TAG" | head -n 1 || true)
+            PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "$RELEASE_TAG" | head -n 1 || true)
+            if [ -z "$PREV_TAG" ]; then
+              PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v' | grep -vxF "$RELEASE_TAG" | head -n 1 || true)
+            fi
             GENERATED=""
             if [ -n "$PREV_TAG" ]; then
               GENERATED=$(gh api "repos/${{ github.repository }}/releases/generate-notes" \

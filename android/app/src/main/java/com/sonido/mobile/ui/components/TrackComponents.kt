@@ -120,7 +120,8 @@ fun TrackRow(
     darkTheme: Boolean,
     onClick: () -> Unit,
     onMoreClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    offlineLyricsMode: String? = null
 ) {
     val uiStyle = LocalSonidoUiStyle.current
     val surfaces = LocalSonidoSurfaces.current
@@ -180,6 +181,28 @@ fun TrackRow(
                         tint = if (darkTheme) SonidoColors.AcidLime else SonidoColors.HomeTeal,
                         modifier = Modifier.size(14.dp)
                     )
+                    val lyricsBadge = when (offlineLyricsMode) {
+                        "word" -> "WORD"
+                        "line" -> "LINE"
+                        else -> null
+                    }
+                    if (lyricsBadge != null) {
+                        val badgeTint = if (offlineLyricsMode == "word") {
+                            if (darkTheme) SonidoColors.AcidLime else SonidoColors.HomeTeal
+                        } else {
+                            Color(0xFF60A5FA)
+                        }
+                        Text(
+                            text = lyricsBadge,
+                            color = badgeTint,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(badgeTint.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
             Text(

@@ -621,6 +621,7 @@ impl AudioCacheManager {
                     total_listened_ms: stats.map(|s| s.total_listened_ms).unwrap_or(0),
                     last_accessed: entry.last_accessed,
                     pinned: entry.pinned,
+                    lyrics_sync_mode: None,
                 })
             })
             .collect();

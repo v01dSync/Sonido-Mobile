@@ -337,7 +337,7 @@ fun SettingsScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Import public Spotify playlist / album / track link",
+                        text = "Import YouTube, YT Music, or Spotify link",
                         color = s.ink,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
@@ -522,18 +522,18 @@ fun SettingsScreen(
     if (showSpotifyLinkDialog) {
         AlertDialog(
             onDismissRequest = { showSpotifyLinkDialog = false },
-            title = { Text("Import Spotify Link") },
+            title = { Text("Import Playlist Link") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Paste any public open.spotify.com playlist, album, or track URL:",
+                        "Paste any public YouTube, YouTube Music, or Spotify playlist, album, or track URL:",
                         fontSize = 13.sp,
                         color = s.inkMuted
                     )
                     OutlinedTextField(
                         value = spotifyLinkText,
                         onValueChange = { spotifyLinkText = it },
-                        placeholder = { Text("https://open.spotify.com/playlist/...") },
+                        placeholder = { Text("https://music.youtube.com/playlist?list=...") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

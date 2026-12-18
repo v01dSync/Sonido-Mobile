@@ -24,15 +24,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sonido.mobile.data.BatchDownloadState
 import com.sonido.mobile.data.UiStyle
 import com.sonido.mobile.ui.components.CoverArt
 import com.sonido.mobile.ui.components.SonidoCircleButton
@@ -73,8 +83,15 @@ fun LibraryScreen(
     downloadsCount: Int,
     likedCount: Int,
     localCount: Int,
+    offlinePlaylistKeys: Set<String> = emptySet(),
+    batchDownload: BatchDownloadState? = null,
+    importingLink: Boolean = false,
     onOpenVaultTab: (CollectionTab) -> Unit,
     onOpenPlaylist: (PlaylistSummary) -> Unit,
+    onDownloadPlaylist: (PlaylistSummary) -> Unit = {},
+    onCancelBatchDownload: () -> Unit = {},
+    onImportPlaylistLink: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveImportedPlaylist: (PlaylistSummary) -> Unit = {},
     onPlayLiked: () -> Unit,
     onScanLocal: () -> Unit
 ) {
@@ -85,6 +102,9 @@ fun LibraryScreen(
     var searchQuery by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var sortAlpha by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importUrlText by remember { mutableStateOf("") }
+    var downloadAfterImport by remember { mutableStateOf(false) }
 
     val filteredPlaylists = remember(playlists, searchQuery, filter, sortAlpha) {
         val byProvider = when (filter) {
@@ -137,35 +157,71 @@ fun LibraryScreen(
                 }
 
                 Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (sortAlpha) s.pillSelectedBg else s.surfaceAlt)
-                        .then(
-                            if (!isSolid) {
-                                Modifier.border(
-                                    width = 0.85.dp,
-                                    color = if (dark) Color(0x36FFFFFF) else s.border,
-                                    shape = CircleShape
-                                )
-                            } else Modifier
-                        )
-                        .clickable { sortAlpha = !sortAlpha }
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SwapVert,
-                        contentDescription = "Sort",
-                        tint = if (sortAlpha) s.pillSelectedInk else s.ink,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = if (sortAlpha) "A–Z" else "Recent",
-                        color = if (sortAlpha) s.pillSelectedInk else s.ink,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(s.pillSelectedBg)
+                            .clickable { showImportDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (importingLink) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = s.pillSelectedInk,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AddLink,
+                                contentDescription = "Import link",
+                                tint = s.pillSelectedInk,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Text(
+                            text = if (importingLink) "Importing..." else "Import",
+                            color = s.pillSelectedInk,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (sortAlpha) s.pillSelectedBg else s.surfaceAlt)
+                            .then(
+                                if (!isSolid) {
+                                    Modifier.border(
+                                        width = 0.85.dp,
+                                        color = if (dark) Color(0x36FFFFFF) else s.border,
+                                        shape = CircleShape
+                                    )
+                                } else Modifier
+                            )
+                            .clickable { sortAlpha = !sortAlpha }
+                            .padding(horizontal = 13.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapVert,
+                            contentDescription = "Sort",
+                            tint = if (sortAlpha) s.pillSelectedInk else s.ink,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (sortAlpha) "A–Z" else "Recent",
+                            color = if (sortAlpha) s.pillSelectedInk else s.ink,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -357,6 +413,72 @@ fun LibraryScreen(
             Spacer(modifier = Modifier.height(10.dp))
         }
 
+        if (batchDownload != null && batchDownload.isRunning) {
+            item {
+                val progress = if (batchDownload.total > 0) {
+                    (batchDownload.completed.toFloat() / batchDownload.total.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                SonidoSurfaceCard(
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .fillMaxWidth(),
+                    cornerRadius = 18.dp,
+                    tint = s.accent
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Downloading ${batchDownload.title} (${batchDownload.completed}/${batchDownload.total})",
+                                    color = s.ink,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                batchDownload.currentTrackTitle?.let { cur ->
+                                    Text(
+                                        text = "$cur · audio + synced lyrics",
+                                        color = s.inkMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Cancel",
+                                color = s.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onCancelBatchDownload() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = s.accent,
+                            trackColor = s.surfaceAlt
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+
         if (filteredPlaylists.isEmpty()) {
             item {
                 SonidoSurfaceCard(
@@ -376,7 +498,7 @@ fun LibraryScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Connect YouTube Music or Spotify in Settings to sync all your playlists here.",
+                            text = "Tap Import above to paste any YouTube, YT Music, or Spotify playlist link, or connect accounts in Settings.",
                             color = s.inkMuted,
                             fontSize = 12.5.sp
                         )
@@ -385,6 +507,9 @@ fun LibraryScreen(
             }
         } else {
             items(filteredPlaylists, key = { "${it.provider}_${it.id}" }) { playlist ->
+                val isImported = playlist.id.startsWith("imported:")
+                val isSavedOffline = "${playlist.provider}:${playlist.id}" in offlinePlaylistKeys
+                val isDownloadingThis = batchDownload?.isRunning == true && batchDownload.batchId == playlist.id
                 SonidoSurfaceCard(
                     modifier = Modifier
                         .padding(horizontal = 20.dp, vertical = 5.dp)
@@ -397,7 +522,7 @@ fun LibraryScreen(
                             .fillMaxWidth()
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CoverArt(
                             coverUrl = playlist.coverUrl,
@@ -417,6 +542,7 @@ fun LibraryScreen(
                             Text(
                                 text = buildString {
                                     append(if (playlist.provider == "spotify") "Spotify" else "YouTube Music")
+                                    if (isImported) append(" · Imported")
                                     if (playlist.trackCount > 0u) append(" · ${playlist.trackCount} tracks")
                                 },
                                 color = s.inkMuted,
@@ -424,6 +550,52 @@ fun LibraryScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (isImported) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (dark) Color(0x1EFFFFFF) else s.surfaceAlt)
+                                    .clickable { onRemoveImportedPlaylist(playlist) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Remove imported playlist",
+                                    tint = s.inkMuted,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isDownloadingThis) s.accent.copy(alpha = 0.22f)
+                                    else if (dark) Color(0x1EFFFFFF) else s.surfaceAlt
+                                )
+                                .clickable {
+                                    if (isDownloadingThis) onCancelBatchDownload()
+                                    else onDownloadPlaylist(playlist)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isDownloadingThis) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = s.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isSavedOffline) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
+                                    contentDescription = "Download playlist",
+                                    tint = if (isSavedOffline) s.accent else s.ink,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                         Box(
                             modifier = Modifier
@@ -443,6 +615,66 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text("Import Playlist Link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Paste a public or shared YouTube, YouTube Music, or Spotify playlist, album, or track URL:",
+                        fontSize = 13.sp,
+                        color = s.inkMuted
+                    )
+                    OutlinedTextField(
+                        value = importUrlText,
+                        onValueChange = { importUrlText = it },
+                        placeholder = { Text("https://music.youtube.com/playlist?list=... or Spotify link") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { downloadAfterImport = !downloadAfterImport }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = downloadAfterImport,
+                            onCheckedChange = { downloadAfterImport = it }
+                        )
+                        Text(
+                            text = "Download tracks + word-synced lyrics after import",
+                            fontSize = 12.5.sp,
+                            color = s.ink
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = importUrlText.trim()
+                        if (trimmed.isNotBlank()) {
+                            onImportPlaylistLink(trimmed, downloadAfterImport)
+                            importUrlText = ""
+                            showImportDialog = false
+                        }
+                    }
+                ) {
+                    Text("Import")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
