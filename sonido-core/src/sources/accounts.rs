@@ -2670,8 +2670,8 @@ fn shuffle_with_rng<T>(items: &mut [T]) {
     }
 }
 
-pub fn parse_ytm_next_radio_tracks(root: &Value) -> Vec<TrackInfo> {
-    fn walk(v: &Value, atv_out: &mut Vec<TrackInfo>, fallback_out: &mut Vec<TrackInfo>) {
+fn collect_ytm_next_radio_tracks(root: &Value, allow_omv_fallback: bool) -> Vec<TrackInfo> {
+    fn walk(v: &Value, atv_out: &mut Vec<TrackInfo>, fallback_out: &mut Vec<TrackInfo>, allow_omv: bool) {
         match v {
             Value::Object(map) => {
                 if let Some(panel) = map.get("playlistPanelVideoRenderer") {
@@ -2679,7 +2679,7 @@ pub fn parse_ytm_next_radio_tracks(root: &Value) -> Vec<TrackInfo> {
                         .pointer("/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
                         .and_then(|s| s.as_str());
                     let is_atv = video_type.map_or(true, |vt| vt == "MUSIC_VIDEO_TYPE_ATV");
-                    let is_omv = video_type == Some("MUSIC_VIDEO_TYPE_OMV");
+                    let is_omv = allow_omv && video_type == Some("MUSIC_VIDEO_TYPE_OMV");
                     if is_atv || is_omv {
                         if let Some(video_id) = panel.get("videoId").and_then(|s| s.as_str()) {
                             if !video_id.is_empty() {
@@ -2726,12 +2726,12 @@ pub fn parse_ytm_next_radio_tracks(root: &Value) -> Vec<TrackInfo> {
                     }
                 }
                 for val in map.values() {
-                    walk(val, atv_out, fallback_out);
+                    walk(val, atv_out, fallback_out, allow_omv);
                 }
             }
             Value::Array(arr) => {
                 for val in arr {
-                    walk(val, atv_out, fallback_out);
+                    walk(val, atv_out, fallback_out, allow_omv);
                 }
             }
             _ => {}
@@ -2739,9 +2739,15 @@ pub fn parse_ytm_next_radio_tracks(root: &Value) -> Vec<TrackInfo> {
     }
     let mut atv_out = Vec::new();
     let mut fallback_out = Vec::new();
-    walk(root, &mut atv_out, &mut fallback_out);
-    atv_out.extend(fallback_out);
+    walk(root, &mut atv_out, &mut fallback_out, allow_omv_fallback);
+    if atv_out.is_empty() && allow_omv_fallback {
+        atv_out.extend(fallback_out);
+    }
     atv_out
+}
+
+pub fn parse_ytm_next_radio_tracks(root: &Value) -> Vec<TrackInfo> {
+    collect_ytm_next_radio_tracks(root, false)
 }
 
 async fn fetch_ytm_radio_for_seed(
@@ -2783,7 +2789,7 @@ async fn fetch_ytm_radio_for_seed(
             }
         }
         if let Some(v) = root {
-            tracks.extend(parse_ytm_next_radio_tracks(&v));
+            tracks.extend(collect_ytm_next_radio_tracks(&v, true));
         }
         if tracks.len() >= 8 {
             break;
