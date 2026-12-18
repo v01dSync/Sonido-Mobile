@@ -665,7 +665,15 @@ private fun SonidoAppShell(
                 onPrevious = { repo.previousTrack() },
                 onNext = { repo.nextTrack(isAuto = false) },
                 onToggleShuffle = { repo.toggleShuffle() },
-                onToggleAutoAdd = { repo.toggleAutoAdd() },
+                onToggleAutoAdd = {
+                    val enabling = !autoAddEnabled
+                    repo.toggleAutoAdd()
+                    Toast.makeText(
+                        context,
+                        if (enabling) "Auto-Queue ON · queueing vibe & account picks" else "Auto-Queue OFF",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
                 onCycleRepeat = { repo.cycleRepeatMode() }
             )
         }
@@ -687,7 +695,15 @@ private fun SonidoAppShell(
                 onPlayAt = { idx -> repo.playFromQueue(queue, idx) },
                 onRemoveAt = { idx -> repo.removeFromQueue(idx) },
                 onToggleShuffle = { repo.toggleShuffle() },
-                onToggleAutoAdd = { repo.toggleAutoAdd() },
+                onToggleAutoAdd = {
+                    val enabling = !autoAddEnabled
+                    repo.toggleAutoAdd()
+                    Toast.makeText(
+                        context,
+                        if (enabling) "Auto-Queue ON · queueing vibe & account picks" else "Auto-Queue OFF",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
                 onTrackMore = { sheetTrack = it }
             )
         }

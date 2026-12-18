@@ -145,7 +145,7 @@ fn parse_ytm_song_renderer(renderer: &Value) -> Option<TrackInfo> {
         .and_then(|arr| arr.last())
         .and_then(|t| t.get("url"))
         .and_then(|u| u.as_str())
-        .map(upgrade_yt_thumb);
+        .map(|u| upgrade_artwork_url(u));
 
     Some(TrackInfo {
         id: format!("yt:{video_id}"),
@@ -174,12 +174,37 @@ fn extract_runs_text(col: &Value) -> Option<String> {
     Some(joined.trim().to_string())
 }
 
-fn upgrade_yt_thumb(url: &str) -> String {
-    if let Some(idx) = url.find("=w") {
-        format!("{}=w240-h240-l90-rj", &url[..idx])
-    } else {
-        url.to_string()
+pub fn upgrade_artwork_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
     }
+    if trimmed.contains("googleusercontent.com") || trimmed.contains("ggpht.com") {
+        if let Some(idx) = trimmed.rfind("=w").or_else(|| trimmed.rfind("=s")) {
+            let suffix = &trimmed[idx + 2..];
+            if suffix.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return format!("{}=w1200-h1200-l95-rj", &trimmed[..idx]);
+            }
+        }
+    }
+    if trimmed.contains("mzstatic.com") {
+        if let Some(bb_idx) = trimmed.rfind("bb.") {
+            if let Some(slash_idx) = trimmed[..bb_idx].rfind('/') {
+                let dims = &trimmed[slash_idx + 1..bb_idx];
+                if dims.contains('x') && dims.chars().all(|c| c.is_ascii_digit() || c == 'x') {
+                    return format!("{}/1200x1200{}", &trimmed[..slash_idx], &trimmed[bb_idx..]);
+                }
+            }
+        }
+    }
+    if trimmed.contains("i.ytimg.com/vi/") {
+        for low in ["/default.jpg", "/mqdefault.jpg", "/hqdefault.jpg"] {
+            if let Some(prefix) = trimmed.strip_suffix(low) {
+                return format!("{prefix}/sddefault.jpg");
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 pub fn parse_duration_str(raw: &str) -> Option<u64> {
@@ -260,7 +285,7 @@ pub async fn search_itunes(client: &reqwest::Client, query: &str) -> Result<Vec<
                 .unwrap_or_else(|| format!("search:{artist}:{title}"));
             let cover_url = item
                 .artwork_url100
-                .map(|u| u.replace("100x100bb", "600x600bb"));
+                .map(|u| upgrade_artwork_url(&u));
 
             Some(TrackInfo {
                 id: id.clone(),
@@ -396,7 +421,7 @@ mod tests {
             .cover_url
             .as_deref()
             .unwrap()
-            .ends_with("=w240-h240-l90-rj"));
+            .ends_with("=w1200-h1200-l95-rj"));
     }
 
     #[test]

@@ -164,6 +164,10 @@ class SonidoRepository(context: Context) : SonidoEventListener {
     private val offlinePlaylistsCache = LinkedHashMap<String, List<TrackInfo>>()
     private val _offlinePlaylistKeys = MutableStateFlow<Set<String>>(emptySet())
     val offlinePlaylistKeys: StateFlow<Set<String>> = _offlinePlaylistKeys.asStateFlow()
+    private val recentSeedHistoryIds = LinkedHashSet<String>()
+    private val recentSeedHistoryKeys = LinkedHashSet<String>()
+    private val autoQueueLock = Mutex()
+    private var autoQueueJob: Job? = null
     private var batchDownloadJob: Job? = null
 
     private var lastListenedTrackId: String? = null
@@ -304,6 +308,7 @@ class SonidoRepository(context: Context) : SonidoEventListener {
 
     private fun playTrackInternal(track: TrackInfo) {
         resetListenTracker(track.id)
+        recordRecentSeed(track)
         _lyricsOffsetMs.value = 0L
         scope.launch {
             _statusMessage.value = "Loading ${track.title}..."
@@ -313,6 +318,12 @@ class SonidoRepository(context: Context) : SonidoEventListener {
                     _statusMessage.value = null
                     onServiceStateInvalidated?.invoke()
                     prefetchNextInQueue()
+                    if (_autoAddEnabled.value &&
+                        _repeatMode.value == RepeatMode.OFF &&
+                        remainingTracksInOrder() <= 1
+                    ) {
+                        ensureAutoRecommendationsQueued(playIfTriggered = false, showFeedback = false)
+                    }
                 }
                 .onFailure { err ->
                     _statusMessage.value = err.message ?: "Playback failed"
@@ -320,6 +331,28 @@ class SonidoRepository(context: Context) : SonidoEventListener {
                     onServiceStateInvalidated?.invoke()
                 }
         }
+    }
+
+    private fun recordRecentSeed(track: TrackInfo) {
+        synchronized(recentSeedHistoryIds) {
+            recentSeedHistoryIds.add(track.id)
+            track.sourceId?.takeIf { it.isNotBlank() }?.let { recentSeedHistoryIds.add(it) }
+            recentSeedHistoryKeys.add("${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}")
+            if (recentSeedHistoryIds.size > 120) {
+                recentSeedHistoryIds.iterator().let { it.next(); it.remove() }
+            }
+            if (recentSeedHistoryKeys.size > 60) {
+                recentSeedHistoryKeys.iterator().let { it.next(); it.remove() }
+            }
+        }
+    }
+
+    private fun remainingTracksInOrder(): Int {
+        val list = _queue.value
+        if (list.isEmpty()) return 0
+        val order = PlaybackOrder.resolveOrderIndices(list, _shuffleEnabled.value, _shuffleOrder.value)
+        val pos = order.indexOf(_queueIndex.value)
+        return if (pos < 0) list.size else (order.size - 1 - pos).coerceAtLeast(0)
     }
 
     fun playLocalFile(path: String) {
@@ -392,6 +425,19 @@ class SonidoRepository(context: Context) : SonidoEventListener {
         val next = !_autoAddEnabled.value
         _autoAddEnabled.value = next
         prefs.edit().putBoolean(KEY_AUTO_ADD, next).apply()
+        if (next) {
+            val active = _playback.value.currentTrack ?: _queue.value.getOrNull(_queueIndex.value)
+            if (active != null && remainingTracksInOrder() <= 3) {
+                _statusMessage.value = "Auto-Queue ON · finding vibe tracks..."
+                ensureAutoRecommendationsQueued(playIfTriggered = false, showFeedback = true)
+            } else {
+                _statusMessage.value = "Auto-Queue ON · will queue vibe tracks automatically"
+            }
+        } else {
+            autoQueueJob?.cancel()
+            autoQueueJob = null
+            _statusMessage.value = "Auto-Queue OFF"
+        }
     }
 
     fun setDarkMode(enabled: Boolean) {
@@ -415,18 +461,26 @@ class SonidoRepository(context: Context) : SonidoEventListener {
 
     fun nextTrack(isAuto: Boolean = false): Boolean {
         val list = _queue.value
-        if (list.isEmpty()) return false
+        if (list.isEmpty()) {
+            if (_autoAddEnabled.value && _playback.value.currentTrack != null) {
+                ensureAutoRecommendationsQueued(playIfTriggered = true, showFeedback = true)
+                return true
+            }
+            return false
+        }
         val order = PlaybackOrder.resolveOrderIndices(list, _shuffleEnabled.value, _shuffleOrder.value)
         val nextIdx = PlaybackOrder.getNextTrackIndex(
             queueLength = list.size,
             currentIndex = _queueIndex.value,
             order = order,
             repeatMode = _repeatMode.value,
-            isAuto = isAuto
+            isAuto = isAuto,
+            autoAddEnabled = _autoAddEnabled.value
         )
         if (nextIdx == null) {
             if (_autoAddEnabled.value) {
-                scope.launch { autoAppendRecommendations() }
+                _statusMessage.value = "Queueing next vibe tracks..."
+                ensureAutoRecommendationsQueued(playIfTriggered = true, showFeedback = true)
                 return true
             }
             return false
@@ -884,18 +938,102 @@ class SonidoRepository(context: Context) : SonidoEventListener {
         }
     }
 
-    private suspend fun autoAppendRecommendations() {
-        val current = _playback.value.currentTrack ?: _queue.value.lastOrNull() ?: return
-        val existingIds = _queue.value.map { it.id }
-        val existingKeys = _queue.value.map { "${it.title.lowercase()}|${it.artist.lowercase()}" }
-        runCatching { core.getAutoplayRecommendations(current, existingIds, existingKeys, 6u) }
-            .onSuccess { recs ->
-                if (recs.isNotEmpty()) {
-                    val startIdx = _queue.value.size
-                    val updated = _queue.value + recs
-                    playFromQueue(updated, startIdx)
-                }
+    private fun ensureAutoRecommendationsQueued(
+        playIfTriggered: Boolean,
+        showFeedback: Boolean
+    ) {
+        if (playIfTriggered) {
+            autoQueueJob?.cancel()
+        } else if (autoQueueJob?.isActive == true) {
+            return
+        }
+        autoQueueJob = scope.launch {
+            autoAppendRecommendations(playNextNow = playIfTriggered, showFeedback = showFeedback)
+        }
+    }
+
+    private suspend fun autoAppendRecommendations(
+        playNextNow: Boolean = true,
+        showFeedback: Boolean = false
+    ) {
+        autoQueueLock.withLock {
+            val seed = _playback.value.currentTrack
+                ?: _queue.value.getOrNull(_queueIndex.value)
+                ?: _queue.value.lastOrNull()
+                ?: return
+
+            val currentQueue = _queue.value
+            val (excludeIds, excludeKeys) = synchronized(recentSeedHistoryIds) {
+                val ids = (currentQueue.flatMap { listOfNotNull(it.id, it.sourceId) } + recentSeedHistoryIds)
+                    .distinct()
+                val keys = (currentQueue.map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" } +
+                    recentSeedHistoryKeys).distinct()
+                ids to keys
             }
+
+            var recs = runCatching {
+                core.getAutoplayRecommendations(seed, excludeIds, excludeKeys, 6u)
+            }.getOrDefault(emptyList())
+
+            // Fallback pool (account taste + home picks + downloaded offline tracks) if network radio missed
+            if (recs.isEmpty()) {
+                val excludeIdSet = excludeIds.toHashSet()
+                val excludeKeySet = excludeKeys.toHashSet()
+                val fallbackPool = (_library.value.tastePicks +
+                    _library.value.homePicks +
+                    _guestHomePicks.value +
+                    _downloads.value.map { it.track })
+                recs = fallbackPool
+                    .filter { tr ->
+                        val key = "${tr.title.trim().lowercase()}|${tr.artist.trim().lowercase()}"
+                        tr.id !in excludeIdSet &&
+                            (tr.sourceId == null || tr.sourceId !in excludeIdSet) &&
+                            key !in excludeKeySet
+                    }
+                    .distinctBy { it.id }
+                    .take(6)
+            }
+
+            if (recs.isEmpty()) {
+                if (playNextNow) {
+                    _statusMessage.value = "End of queue · no more tracks available"
+                    onServiceStateInvalidated?.invoke()
+                }
+                return
+            }
+
+            val existing = _queue.value
+            val startIdx = existing.size
+            val updated = existing + recs
+            _queue.value = updated
+            if (_shuffleEnabled.value) {
+                val anchorId = existing.getOrNull(_queueIndex.value)?.id ?: seed.id
+                _shuffleOrder.value = PlaybackOrder.syncShuffleOrder(
+                    _shuffleOrder.value,
+                    updated.map { it.id },
+                    anchorId = anchorId
+                )
+            }
+            if (playNextNow) {
+                val targetIdx = if (_shuffleEnabled.value) {
+                    val order = PlaybackOrder.resolveOrderIndices(updated, true, _shuffleOrder.value)
+                    val curPos = order.indexOf(_queueIndex.value)
+                    if (curPos >= 0 && curPos + 1 < order.size) order[curPos + 1] else startIdx
+                } else {
+                    startIdx
+                }
+                if (targetIdx in updated.indices) {
+                    _queueIndex.value = targetIdx
+                    playTrackInternal(updated[targetIdx])
+                }
+            } else {
+                prefetchNextInQueue()
+                if (showFeedback) {
+                    _statusMessage.value = "Queued ${recs.size} tracks matching vibe"
+                }
+                onServiceStateInvalidated?.invoke()
+            }
+        }
     }
 
     private fun resetListenTracker(trackId: String) {

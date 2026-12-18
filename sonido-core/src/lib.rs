@@ -23,7 +23,7 @@ use sources::cache::{AudioCacheManager, StreamPlayTarget};
 use sources::dns::ResilientDnsResolver;
 use sources::lyrics::{ensure_offline_lyrics, resolve_lyrics_for_track, LyricsCacheManager};
 use sources::puller::{resolve_audio_stream, resolve_video_id};
-use sources::search::search_music;
+use sources::search::{search_music, upgrade_artwork_url};
 use visuals::colors::{ColorPalette, PaletteCache};
 
 uniffi::setup_scaffolding!();
@@ -587,6 +587,7 @@ impl SonidoCore {
     }
 
     pub async fn play_track(&self, mut track: TrackInfo) -> Result<PlaybackSnapshot, SonidoError> {
+        track.cover_url = track.cover_url.map(|u| upgrade_artwork_url(&u));
         let keep_key = track.source_id.clone();
         self.cache.cancel_inflight_except(keep_key.as_deref());
         self.engine.prepare_track_switch(track.clone());

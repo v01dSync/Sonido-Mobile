@@ -36,25 +36,62 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Size
 import com.sonido.mobile.data.UiStyle
 import com.sonido.mobile.ui.theme.LocalSonidoSurfaces
 import com.sonido.mobile.ui.theme.LocalSonidoUiStyle
 import com.sonido.mobile.ui.theme.SonidoColors
 import uniffi.sonido_core.TrackInfo
+
+private val GOOGLE_SIZE_REGEX = Regex("""=(?:w\d+-h\d+|s\d+)[^\s/]*$""")
+private val MZSTATIC_SIZE_REGEX = Regex("""/\d+x\d+bb""")
+private val YTIMG_THUMB_REGEX = Regex("""(https?://i\.ytimg\.com/vi/[^/]+/)(default|mqdefault|hqdefault|sddefault)(\.jpg.*)""")
+
+fun buildArtworkCandidates(url: String?, highRes: Boolean): List<String> {
+    val raw = url?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+    val candidates = ArrayList<String>(4)
+    val googleDim = if (highRes) "=w1200-h1200-l95-rj" else "=w544-h544-l90-rj"
+    if ((raw.contains("googleusercontent.com") || raw.contains("ggpht.com")) && GOOGLE_SIZE_REGEX.containsMatchIn(raw)) {
+        candidates.add(GOOGLE_SIZE_REGEX.replace(raw, googleDim))
+    } else if (raw.contains("mzstatic.com") && MZSTATIC_SIZE_REGEX.containsMatchIn(raw)) {
+        val target = if (highRes) "/1200x1200bb" else "/600x600bb"
+        candidates.add(MZSTATIC_SIZE_REGEX.replace(raw, target))
+    } else {
+        val ytMatch = YTIMG_THUMB_REGEX.matchEntire(raw)
+        if (ytMatch != null && highRes) {
+            val base = ytMatch.groupValues[1]
+            val ext = ytMatch.groupValues[3]
+            candidates.add("${base}maxresdefault$ext")
+            candidates.add("${base}sddefault$ext")
+            candidates.add("${base}hqdefault$ext")
+        }
+    }
+    if (raw !in candidates) {
+        candidates.add(raw)
+    }
+    return candidates
+}
 
 @Composable
 fun CoverArt(
@@ -64,6 +101,12 @@ fun CoverArt(
     cornerRadius: Dp = 10.dp,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val highRes = size >= 160.dp
+    val candidates = remember(coverUrl, highRes) { buildArtworkCandidates(coverUrl, highRes) }
+    var candidateIdx by remember(coverUrl, highRes) { mutableIntStateOf(0) }
+    val activeUrl = candidates.getOrNull(candidateIdx)
+
     val decodedBitmap = remember(coverDataUrl) {
         coverDataUrl?.substringAfter("base64,", "")?.takeIf { it.isNotEmpty() }?.let { b64 ->
             runCatching {
@@ -90,15 +133,33 @@ fun CoverArt(
                     bitmap = decodedBitmap,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High
                 )
             }
-            !coverUrl.isNullOrBlank() -> {
+            activeUrl != null -> {
+                val request = remember(activeUrl, highRes, context) {
+                    ImageRequest.Builder(context)
+                        .data(activeUrl)
+                        .crossfade(160)
+                        .apply {
+                            if (highRes) {
+                                size(Size.ORIGINAL)
+                            }
+                        }
+                        .build()
+                }
                 AsyncImage(
-                    model = coverUrl,
+                    model = request,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
+                    onError = {
+                        if (candidateIdx + 1 < candidates.size) {
+                            candidateIdx += 1
+                        }
+                    }
                 )
             }
             else -> {

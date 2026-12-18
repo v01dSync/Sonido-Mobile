@@ -106,7 +106,8 @@ object PlaybackOrder {
         currentIndex: Int,
         order: List<Int>,
         repeatMode: RepeatMode,
-        isAuto: Boolean
+        isAuto: Boolean,
+        autoAddEnabled: Boolean = false
     ): Int? {
         if (queueLength == 0 || order.isEmpty()) return null
         if (isAuto && repeatMode == RepeatMode.ONE) {
@@ -115,7 +116,7 @@ object PlaybackOrder {
         val pos = order.indexOf(currentIndex)
         if (pos < 0) return order[0]
         if (pos + 1 < order.size) return order[pos + 1]
-        if (isAuto && repeatMode == RepeatMode.OFF) return null
+        if (repeatMode == RepeatMode.OFF && (isAuto || autoAddEnabled)) return null
         return order[0]
     }
 

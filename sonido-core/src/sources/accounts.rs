@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::models::{
     AccountProviderStatus, AccountsSummary, PlaylistSummary, SyncedLibraryPayload, TrackInfo,
 };
-use crate::sources::search::search_ytm_innertube;
+use crate::sources::search::{search_ytm_innertube, upgrade_artwork_url};
 
 pub const SPOTIFY_REDIRECT_URI: &str = "http://127.0.0.1:43821/callback";
 pub const SPOTIFY_CALLBACK_ADDR: &str = "127.0.0.1:43821";
@@ -883,23 +883,23 @@ impl AccountsManager {
             .trim()
             .to_string();
 
-        let (ytm_opt, sp_opt, sp_client_id, sp_cooldown_until, local_sp_pool) = {
+        let (ytm_opt, sp_opt, sp_client_id, sp_cooldown_until, account_taste_pool, account_home_pool) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let mut sp_pool: Vec<TrackInfo> = guard
-                .home_picks
-                .iter()
-                .filter(|t| t.source == "spotify")
-                .cloned()
-                .collect();
+            let taste_pool: Vec<TrackInfo> = guard.taste_picks.clone();
+            let mut home_pool: Vec<TrackInfo> = guard.home_picks.clone();
             for imp in &guard.stored.imported_spotify_playlists {
-                sp_pool.extend(imp.tracks.iter().cloned());
+                home_pool.extend(imp.tracks.iter().cloned());
+            }
+            for imp in &guard.stored.imported_ytm_playlists {
+                home_pool.extend(imp.tracks.iter().cloned());
             }
             (
                 guard.stored.youtube_music.clone(),
                 guard.stored.spotify.clone(),
                 guard.stored.spotify_client_id.clone(),
                 guard.spotify_rate_limited_until_ms,
-                sp_pool,
+                taste_pool,
+                home_pool,
             )
         };
 
@@ -925,16 +925,25 @@ impl AccountsManager {
                 out.extend(fetch_ytm_radio_for_seed(client, ytm_opt.as_ref(), &v).await);
             }
             out.retain(|t| !is_non_official_audio_track(t));
-            if out.len() < 4
+            if out.len() < 6
                 && !primary_artist.is_empty()
                 && !primary_artist.eq_ignore_ascii_case("YouTube Music")
                 && !primary_artist.eq_ignore_ascii_case("Unknown Artist")
             {
-                if let Ok(mut hits) = search_ytm_innertube(client, &primary_artist).await {
-                    hits.retain(|t| !is_non_official_audio_track(t));
-                    shuffle_with_rng(&mut hits);
-                    hits.truncate(6);
-                    out.extend(hits);
+                let vibe_q = format!("{} {} songs mix", primary_artist, seed_track.title);
+                if let Ok(mut vibe_hits) = search_ytm_innertube(client, &vibe_q).await {
+                    vibe_hits.retain(|t| !is_non_official_audio_track(t));
+                    shuffle_with_rng(&mut vibe_hits);
+                    vibe_hits.truncate(6);
+                    out.extend(vibe_hits);
+                }
+                if out.len() < 6 {
+                    if let Ok(mut hits) = search_ytm_innertube(client, &primary_artist).await {
+                        hits.retain(|t| !is_non_official_audio_track(t));
+                        shuffle_with_rng(&mut hits);
+                        hits.truncate(6);
+                        out.extend(hits);
+                    }
                 }
             }
             out
@@ -978,26 +987,39 @@ impl AccountsManager {
             guard.spotify_rate_limited_until_ms = now_ms().saturating_add(600_000);
         }
 
-        // Only supplement Spotify library picks when at least one network source succeeded
-        // (avoids queuing uncached online tracks while offline).
-        if (!ytm_recs.is_empty() || !sp_recs.is_empty()) && sp_recs.len() < max_out && !local_sp_pool.is_empty() {
+        // Supplement with connected-account taste & vibe-scored library picks so queues blend
+        // current track vibe with the user's connected YTM/Spotify recommendations.
+        if sp_recs.len() < max_out {
             let primary_lower = primary_artist.to_ascii_lowercase();
-            let mut same_artist: Vec<TrackInfo> = Vec::new();
-            let mut other_library: Vec<TrackInfo> = Vec::new();
-            for t in local_sp_pool {
-                if !primary_lower.is_empty()
-                    && primary_lower != "unknown artist"
-                    && t.artist.to_ascii_lowercase().contains(&primary_lower)
-                {
-                    same_artist.push(t);
-                } else {
-                    other_library.push(t);
+            let album_lower = seed_track.album.trim().to_ascii_lowercase();
+            let mut scored_account: Vec<(i32, TrackInfo)> = Vec::new();
+            for t in account_taste_pool {
+                let mut score = 20; // account taste base boost
+                let al = t.artist.to_ascii_lowercase();
+                if !primary_lower.is_empty() && primary_lower != "unknown artist" && al.contains(&primary_lower) {
+                    score += 35;
                 }
+                if !album_lower.is_empty() && t.album.to_ascii_lowercase() == album_lower {
+                    score += 15;
+                }
+                scored_account.push((score, t));
             }
-            shuffle_with_rng(&mut same_artist);
-            shuffle_with_rng(&mut other_library);
-            sp_recs.extend(same_artist.into_iter().take(4));
-            sp_recs.extend(other_library.into_iter().take(6));
+            for t in account_home_pool {
+                let mut score = 5;
+                let al = t.artist.to_ascii_lowercase();
+                if !primary_lower.is_empty() && primary_lower != "unknown artist" && al.contains(&primary_lower) {
+                    score += 30;
+                }
+                if t.source == seed_track.source {
+                    score += 8;
+                }
+                scored_account.push((score, t));
+            }
+            shuffle_with_rng(&mut scored_account);
+            scored_account.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, t) in scored_account.into_iter().take(12) {
+                sp_recs.push(t);
+            }
         }
 
         merge_autoplay_recommendations(
@@ -1601,10 +1623,13 @@ pub fn parse_spotify_embed_html(
         .get("coverArt")
         .and_then(|c| c.get("sources"))
         .and_then(|s| s.as_array())
-        .and_then(|arr| arr.first())
+        .and_then(|arr| {
+            arr.iter()
+                .max_by_key(|src| src.get("width").and_then(|w| w.as_u64()).unwrap_or(0))
+        })
         .and_then(|src| src.get("url"))
         .and_then(|u| u.as_str())
-        .map(|s| s.to_string());
+        .map(upgrade_artwork_url);
 
     let mut tracks = Vec::new();
     if let Some(list) = entity.get("trackList").and_then(|l| l.as_array()) {
@@ -2646,15 +2671,16 @@ fn shuffle_with_rng<T>(items: &mut [T]) {
 }
 
 pub fn parse_ytm_next_radio_tracks(root: &Value) -> Vec<TrackInfo> {
-    fn walk(v: &Value, out: &mut Vec<TrackInfo>) {
+    fn walk(v: &Value, atv_out: &mut Vec<TrackInfo>, fallback_out: &mut Vec<TrackInfo>) {
         match v {
             Value::Object(map) => {
                 if let Some(panel) = map.get("playlistPanelVideoRenderer") {
                     let video_type = panel
                         .pointer("/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
                         .and_then(|s| s.as_str());
-                    let is_official_audio = video_type.map_or(true, |vt| vt == "MUSIC_VIDEO_TYPE_ATV");
-                    if is_official_audio {
+                    let is_atv = video_type.map_or(true, |vt| vt == "MUSIC_VIDEO_TYPE_ATV");
+                    let is_omv = video_type == Some("MUSIC_VIDEO_TYPE_OMV");
+                    if is_atv || is_omv {
                         if let Some(video_id) = panel.get("videoId").and_then(|s| s.as_str()) {
                             if !video_id.is_empty() {
                                 if let Some(title) = panel.get("title").and_then(extract_runs_text) {
@@ -2675,7 +2701,7 @@ pub fn parse_ytm_next_radio_tracks(root: &Value) -> Vec<TrackInfo> {
                                         .and_then(|s| parse_mm_ss_ms(&s))
                                         .unwrap_or(0);
                                     let cover_url = extract_best_thumbnail(panel.get("thumbnail"));
-                                    out.push(TrackInfo {
+                                    let tr = TrackInfo {
                                         id: format!("taste_{video_id}"),
                                         path: String::new(),
                                         title,
@@ -2688,27 +2714,34 @@ pub fn parse_ytm_next_radio_tracks(root: &Value) -> Vec<TrackInfo> {
                                         source_id: Some(video_id.to_string()),
                                         is_demo: false,
                                         cached: false,
-                                    });
+                                    };
+                                    if is_atv {
+                                        atv_out.push(tr);
+                                    } else {
+                                        fallback_out.push(tr);
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 for val in map.values() {
-                    walk(val, out);
+                    walk(val, atv_out, fallback_out);
                 }
             }
             Value::Array(arr) => {
                 for val in arr {
-                    walk(val, out);
+                    walk(val, atv_out, fallback_out);
                 }
             }
             _ => {}
         }
     }
-    let mut out = Vec::new();
-    walk(root, &mut out);
-    out
+    let mut atv_out = Vec::new();
+    let mut fallback_out = Vec::new();
+    walk(root, &mut atv_out, &mut fallback_out);
+    atv_out.extend(fallback_out);
+    atv_out
 }
 
 async fn fetch_ytm_radio_for_seed(
@@ -2716,39 +2749,47 @@ async fn fetch_ytm_radio_for_seed(
     ytm: Option<&YtmSession>,
     video_id: &str,
 ) -> Vec<TrackInfo> {
-    let body = json!({
-        "context": ytm_context(),
-        "videoId": video_id,
-        "playlistId": format!("RDAMVM{video_id}"),
-        "isAudioOnly": true,
-        "enablePersistentPlaylistPanel": true
-    });
-    let mut root = if let Some(sess) = ytm {
-        ytm_auth_post(client, "next", &sess.cookie_header, &sess.sapisid, body.clone())
-            .await
-            .ok()
-    } else {
-        None
-    };
-    if root.is_none() {
-        let url = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
-        if let Ok(resp) = client
-            .post(url)
-            .header("User-Agent", BROWSER_UA)
-            .header("Origin", YTM_ORIGIN)
-            .header("Referer", "https://music.youtube.com/")
-            .json(&body)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                root = resp.json::<Value>().await.ok();
+    let mut tracks = Vec::new();
+    for playlist_id in [format!("RDAMVM{video_id}"), format!("RD{video_id}")] {
+        let body = json!({
+            "context": ytm_context(),
+            "videoId": video_id,
+            "playlistId": playlist_id,
+            "isAudioOnly": true,
+            "enablePersistentPlaylistPanel": true
+        });
+        let mut root = if let Some(sess) = ytm {
+            ytm_auth_post(client, "next", &sess.cookie_header, &sess.sapisid, body.clone())
+                .await
+                .ok()
+        } else {
+            None
+        };
+        if root.is_none() {
+            let url = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
+            if let Ok(resp) = client
+                .post(url)
+                .header("User-Agent", BROWSER_UA)
+                .header("Origin", YTM_ORIGIN)
+                .header("Referer", "https://music.youtube.com/")
+                .json(&body)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    root = resp.json::<Value>().await.ok();
+                }
             }
         }
+        if let Some(v) = root {
+            tracks.extend(parse_ytm_next_radio_tracks(&v));
+        }
+        if tracks.len() >= 8 {
+            break;
+        }
     }
-    root.map(|v| parse_ytm_next_radio_tracks(&v))
-        .unwrap_or_default()
+    tracks
 }
 
 async fn fetch_spotify_recommendations_for_seed(
@@ -2813,6 +2854,48 @@ async fn fetch_spotify_recommendations_for_seed(
             Err(e) => {
                 if e.contains("429") {
                     hit_429 = true;
+                }
+            }
+        }
+
+        // Fallback for tokens where /v1/recommendations is restricted:
+        // pull the seed artist's genres + top tracks & genre vibe matches.
+        if !hit_429 && out.len() < 4 {
+            let track_url = format!("https://api.spotify.com/v1/tracks/{}", url_encode(sid));
+            if let Ok(tjson) = spotify_get_json(client, session, &track_url).await {
+                if let Some(artist_id) = tjson
+                    .pointer("/artists/0/id")
+                    .and_then(|x| x.as_str())
+                {
+                    let artist_url = format!("https://api.spotify.com/v1/artists/{}", url_encode(artist_id));
+                    if let Ok(ajson) = spotify_get_json(client, session, &artist_url).await {
+                        if let Some(genre) = ajson
+                            .get("genres")
+                            .and_then(|g| g.as_array())
+                            .and_then(|arr| arr.first())
+                            .and_then(|v| v.as_str())
+                        {
+                            let gq = format!("genre:\"{genre}\"");
+                            if let Ok(mut gtracks) = search_spotify_tracks(client, session, &gq).await {
+                                shuffle_with_rng(&mut gtracks);
+                                out.extend(gtracks.into_iter().take(6));
+                            }
+                        }
+                    }
+                    let top_url = format!(
+                        "https://api.spotify.com/v1/artists/{}/top-tracks?market=from_token",
+                        url_encode(artist_id)
+                    );
+                    if let Ok(top_json) = spotify_get_json(client, session, &top_url).await {
+                        if let Some(arr) = top_json.get("tracks").and_then(|t| t.as_array()) {
+                            let mut tops: Vec<TrackInfo> = arr
+                                .iter()
+                                .filter_map(parse_spotify_track_json)
+                                .collect();
+                            shuffle_with_rng(&mut tops);
+                            out.extend(tops.into_iter().take(4));
+                        }
+                    }
                 }
             }
         }
@@ -3565,7 +3648,7 @@ fn extract_best_thumbnail(v: Option<&Value>) -> Option<String> {
         .last()
         .and_then(|t| t.get("url"))
         .and_then(|u| u.as_str())
-        .map(|s| s.to_string())
+        .map(upgrade_artwork_url)
 }
 
 fn parse_mm_ss_ms(raw: &str) -> Option<u64> {
