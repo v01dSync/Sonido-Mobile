@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -65,9 +66,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.text.TextLayoutResult
+import com.sonido.mobile.data.CodeIdeMode
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -152,12 +157,19 @@ fun CinemaStageOverlay(
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onClose: () -> Unit,
-    onOpenNowPlaying: () -> Unit = onClose
+    onOpenNowPlaying: () -> Unit = onClose,
+    onAdjustOffset: (Long) -> Unit = {},
+    onResetOffset: () -> Unit = {}
 ) {
     val uiStyle = LocalSonidoUiStyle.current
     val isSolid = uiStyle == UiStyle.SOLID_EXPRESSIVE
     var selectedTheme by remember { mutableStateOf(CinemaTheme.CONSTELLATION) }
     var codeLang by remember { mutableStateOf(CodeLang.PYTHON) }
+    var ideMode by remember { mutableStateOf(CodeIdeMode.AUTO_FLIP) }
+    var albumBlurEnabled by remember { mutableStateOf(true) }
+    var showClock by remember { mutableStateOf(true) }
+    var showStageSettings by remember { mutableStateOf(false) }
+    var codeIsDarkPhase by remember { mutableStateOf(false) }
     val lines = lyrics?.lines ?: emptyList()
     val cinemaBackdrop = rememberSonidoLayerBackdrop()
 
@@ -168,7 +180,9 @@ fun CinemaStageOverlay(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
-            ) {}
+            ) {
+                if (showStageSettings) showStageSettings = false
+            }
     ) {
         // Captured stage canvas behind floating clock & bottom Cinema dock
         Box(
@@ -218,19 +232,24 @@ fun CinemaStageOverlay(
                         track = track,
                         lines = lines,
                         effPos = effPos,
+                        isPlaying = playback.isPlaying,
+                        palette = palette,
+                        romanizeEnabled = romanizeEnabled,
                         codeLang = codeLang,
+                        ideMode = ideMode,
+                        albumBlurEnabled = albumBlurEnabled,
+                        onDarkPhaseChanged = { codeIsDarkPhase = it },
                         onSelectLang = { codeLang = it }
                     )
                 }
             }
         }
 
-        // Video-style Minimal Ambient Top Clock (Constellation, Editorial & Messages stage)
-        if (selectedTheme == CinemaTheme.CONSTELLATION ||
-            selectedTheme == CinemaTheme.EDITORIAL ||
-            selectedTheme == CinemaTheme.MESSAGES
-        ) {
+        // Video-style Minimal Ambient Top Clock (all stages, controlled by Settings toggle)
+        if (showClock) {
+            val useDarkClockText = selectedTheme == CinemaTheme.CODE && !codeIsDarkPhase
             CinemaTopClock(
+                darkText = useDarkClockText,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
@@ -238,7 +257,7 @@ fun CinemaStageOverlay(
             )
         }
 
-        // Two Detached Floating Bottom Capsules (Expanding Mode Strip + Track & Transport Pill)
+        // Two Detached Floating Bottom Capsules (+ Settings Popover above Dock)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -247,7 +266,28 @@ fun CinemaStageOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Capsule 1: Expanding-active icon+label mode selector (1-tap, zero clipping)
+            AnimatedVisibility(
+                visible = showStageSettings,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(140))
+            ) {
+                CinemaStageSettingsCard(
+                    albumBlurEnabled = albumBlurEnabled,
+                    showClock = showClock,
+                    ideMode = ideMode,
+                    codeLang = codeLang,
+                    offsetMs = offsetMs,
+                    onToggleAlbumBlur = { albumBlurEnabled = !albumBlurEnabled },
+                    onToggleClock = { showClock = !showClock },
+                    onCycleIdeMode = { ideMode = ideMode.next() },
+                    onCycleCodeLang = { codeLang = codeLang.next() },
+                    onAdjustOffset = onAdjustOffset,
+                    onResetOffset = onResetOffset,
+                    onExit = onClose
+                )
+            }
+
+            // Capsule 1: Expanding-active icon+label mode selector + Settings gear (1-tap, zero clipping)
             Row(
                 modifier = Modifier
                     .cinemaDockCapsule(isSolid = isSolid, backdrop = cinemaBackdrop)
@@ -295,6 +335,24 @@ fun CinemaStageOverlay(
                             )
                         }
                     }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (showStageSettings) Color.White.copy(alpha = 0.24f)
+                            else Color.White.copy(alpha = 0.08f)
+                        )
+                        .clickable { showStageSettings = !showStageSettings },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Cinema Settings",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
 
@@ -411,7 +469,10 @@ private fun Modifier.cinemaDockCapsule(isSolid: Boolean, backdrop: Backdrop): Mo
     }
 
 @Composable
-private fun CinemaTopClock(modifier: Modifier = Modifier) {
+private fun CinemaTopClock(
+    modifier: Modifier = Modifier,
+    darkText: Boolean = false
+) {
     var dateTimePair by remember {
         mutableStateOf(
             Pair(
@@ -429,22 +490,180 @@ private fun CinemaTopClock(modifier: Modifier = Modifier) {
             delay(5000L)
         }
     }
+    val dateColor by animateColorAsState(
+        targetValue = if (darkText) Color(0xFF475569) else Color.White.copy(alpha = 0.72f),
+        animationSpec = tween(600),
+        label = "clockDateColor"
+    )
+    val timeColor by animateColorAsState(
+        targetValue = if (darkText) Color(0xFF2B3645) else Color.White,
+        animationSpec = tween(600),
+        label = "clockTimeColor"
+    )
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
             text = dateTimePair.first,
-            color = Color.White.copy(alpha = 0.72f),
+            color = dateColor,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium
         )
         Text(
             text = dateTimePair.second,
-            color = Color.White,
+            color = timeColor,
             fontSize = 36.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = (-1.0).sp
+        )
+    }
+}
+
+@Composable
+private fun CinemaStageSettingsCard(
+    albumBlurEnabled: Boolean,
+    showClock: Boolean,
+    ideMode: CodeIdeMode,
+    codeLang: CodeLang,
+    offsetMs: Long,
+    onToggleAlbumBlur: () -> Unit,
+    onToggleClock: () -> Unit,
+    onCycleIdeMode: () -> Unit,
+    onCycleCodeLang: () -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
+    onExit: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .widthIn(min = 264.dp, max = 320.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xE81C1E22))
+            .border(0.9.dp, Color(0x30FFFFFF), RoundedCornerShape(22.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {}
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Cinema Stage",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Exit to Sonido",
+                color = Color.White.copy(alpha = 0.88f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0x28FFFFFF))
+                    .clickable { onExit() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+        CinemaSettingsToggleRow("Album Blur", albumBlurEnabled, onToggleAlbumBlur)
+        CinemaSettingsToggleRow("Lockscreen Clock", showClock, onToggleClock)
+        CinemaSettingsValueRow("IDE Mode", ideMode.label, onCycleIdeMode)
+        CinemaSettingsValueRow("Code Language", codeLang.displayLabel, onCycleCodeLang)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val sign = if (offsetMs > 0) "+" else ""
+            Text(
+                text = "Sync Offset ($sign${offsetMs}ms)",
+                color = Color(0xFFB8C2CE),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf("-0.25s" to { onAdjustOffset(-250L) }, "0" to onResetOffset, "+0.25s" to { onAdjustOffset(250L) }).forEach { (label, action) ->
+                    Text(
+                        text = label,
+                        color = Color.White,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x26FFFFFF))
+                            .clickable { action() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CinemaSettingsToggleRow(
+    label: String,
+    enabled: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = Color(0xFFB8C2CE),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = if (enabled) "ON" else "OFF",
+            color = if (enabled) Color(0xFF101419) else Color.White.copy(alpha = 0.78f),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (enabled) Color.White else Color(0x26FFFFFF))
+                .clickable { onToggle() }
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun CinemaSettingsValueRow(
+    label: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = Color(0xFFB8C2CE),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = value,
+            color = Color.White,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(Color(0x26FFFFFF))
+                .clickable { onClick() }
+                .padding(horizontal = 11.dp, vertical = 4.dp)
         )
     }
 }
@@ -1996,16 +2215,23 @@ private fun MessageMapRichCardRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CodeIdeStage(
     track: TrackInfo?,
     lines: List<LyricLine>,
     effPos: Long,
+    isPlaying: Boolean,
+    palette: ColorPalette,
+    romanizeEnabled: Boolean,
     codeLang: CodeLang,
+    ideMode: CodeIdeMode,
+    albumBlurEnabled: Boolean,
+    onDarkPhaseChanged: (Boolean) -> Unit,
     onSelectLang: (CodeLang) -> Unit
 ) {
-    val doc = remember(track?.id, lines, codeLang) {
-        CodeLyricsBuilder.buildDocument(track, lines, codeLang)
+    val doc = remember(track?.id, lines, codeLang, romanizeEnabled) {
+        CodeLyricsBuilder.buildDocument(track, lines, codeLang, romanizeEnabled)
     }
 
     val activeLineIdx = remember(doc, effPos) {
@@ -2016,137 +2242,309 @@ private fun CodeIdeStage(
         idx
     }
 
-    val isDarkPhase = activeLineIdx >= doc.darkFlipLineIdx
-    val bgColor by animateColorAsState(
-        targetValue = if (isDarkPhase) Color(0xFF0D1117) else Color(0xFFFAF8F4),
-        animationSpec = tween(durationMillis = 650),
-        label = "codeBg"
-    )
-    val gutterInk = if (isDarkPhase) Color(0xFF6E7681) else Color(0xFF8C867A)
-    val listState = rememberLazyListState()
+    val isDarkPhase = when (ideMode) {
+        CodeIdeMode.AUTO_FLIP -> activeLineIdx >= doc.darkFlipLineIdx
+        CodeIdeMode.LIGHT -> false
+        CodeIdeMode.DARK -> true
+    }
 
-    LaunchedEffect(activeLineIdx) {
+    LaunchedEffect(isDarkPhase) {
+        onDarkPhaseChanged(isDarkPhase)
+    }
+
+    val centerColor by animateColorAsState(
+        targetValue = if (isDarkPhase) Color(0xFF0A161C) else Color(0xFFF6F8FA),
+        animationSpec = tween(durationMillis = 650),
+        label = "ideCenterBg"
+    )
+    val edgeColor by animateColorAsState(
+        targetValue = if (isDarkPhase) Color(0xFF030608) else Color(0xFFC9D2DC),
+        animationSpec = tween(durationMillis = 650),
+        label = "ideEdgeBg"
+    )
+    val accentGlow = palette.primary.toComposeColor()
+
+    val gutterInk = if (isDarkPhase) Color(0xFF4F6070) else Color(0xFFA0AAB4)
+    val activePillBg = if (isDarkPhase) Color(0xB80E3142) else Color(0xC2D1EAF5)
+    val activePillBorder = if (isDarkPhase) Color(0x8A276C8A) else Color(0x9E98CBE0)
+    val caretColor = if (isDarkPhase) Color(0xFF2CC5F2) else Color(0xFF1A96C7)
+
+    val cursorBlink by rememberInfiniteTransition(label = "ideCaret").animateFloat(
+        initialValue = 1f,
+        targetValue = 0.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 520),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ideCaretAlpha"
+    )
+
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+
+    LaunchedEffect(activeLineIdx, doc.lines.size) {
         if (activeLineIdx in doc.lines.indices) {
-            runCatching { listState.animateScrollToItem(activeLineIdx, scrollOffset = -220) }
+            val offsetPx = with(density) { (-200).dp.roundToPx() }
+            runCatching { listState.animateScrollToItem(activeLineIdx, scrollOffset = offsetPx) }
         }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bgColor)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(top = 56.dp)
-    ) {
-        // Editor tab bar + Python / TS / Rust selector
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(if (isDarkPhase) Color(0xFF161B22) else Color(0xFFEFECE4))
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = doc.fileName,
-                color = if (isDarkPhase) Color(0xFFE6EDF3) else SonidoColors.InkDark,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CodeLang.entries.forEach { lang ->
-                    val active = lang == codeLang
-                    Text(
-                        text = lang.label,
-                        color = when {
-                            active && isDarkPhase -> SonidoColors.InkDark
-                            active -> Color.White
-                            isDarkPhase -> Color(0xFF8B949E)
-                            else -> SonidoColors.InkMuted
-                        },
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                when {
-                                    active && isDarkPhase -> SonidoColors.AcidLime
-                                    active -> SonidoColors.OchreAccent
-                                    else -> Color.Transparent
-                                }
-                            )
-                            .clickable { onSelectLang(lang) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .drawBehind {
+                val maxDim = max(size.width, size.height)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(centerColor, edgeColor),
+                        center = Offset(size.width * 0.48f, size.height * 0.46f),
+                        radius = maxDim * 0.78f
+                    )
+                )
+                if (albumBlurEnabled) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accentGlow.copy(alpha = if (isDarkPhase) 0.16f else 0.10f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.25f, size.height * 0.25f),
+                            radius = maxDim * 0.65f
+                        )
                     )
                 }
             }
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        if (doc.lines.size <= 1 && lines.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "Waiting for synced lyrics...",
+                    color = if (isDarkPhase) Color.White.copy(alpha = 0.6f) else Color(0xFF475569),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 15.sp
+                )
+            }
+            return
         }
 
+        // Slanted floating code stage matching the reference video perspective
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 140.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    rotationZ = -2.2f
+                    scaleX = 0.99f
+                    scaleY = 0.99f
+                },
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 128.dp, bottom = 210.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            itemsIndexed(doc.lines, key = { idx, line -> "${codeLang.ext}_${idx}_${line.lineNo}" }) { idx, codeLine ->
+            // Floating rounded filename pill above line 01 (tap to cycle language)
+            item(key = "ide_filename_pill") {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 28.dp, bottom = 10.dp)
+                        .shadow(
+                            elevation = if (isDarkPhase) 4.dp else 10.dp,
+                            shape = RoundedCornerShape(12.dp),
+                            ambientColor = Color.Black.copy(alpha = if (isDarkPhase) 0.45f else 0.12f),
+                            spotColor = Color.Black.copy(alpha = if (isDarkPhase) 0.45f else 0.12f)
+                        )
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isDarkPhase) Color(0xD91A242D) else Color.White)
+                        .border(
+                            width = 0.75.dp,
+                            color = if (isDarkPhase) Color(0x36FFFFFF) else Color(0x18000000),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onSelectLang(codeLang.next()) }
+                        .padding(horizontal = 13.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = doc.fileName,
+                        color = if (isDarkPhase) Color(0xFFE6EEF5) else Color(0xFF1F2937),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            itemsIndexed(
+                doc.lines,
+                key = { idx, line -> "${codeLang.ext}_${idx}_${line.lineNo}" }
+            ) { idx, codeLine ->
                 val isCurrent = idx == activeLineIdx
-                val visibleChars = if (codeLine.isSectionStart) {
+                val visibleChars = if (codeLine.isSectionStart && idx == 0) {
                     codeLine.totalChars
                 } else {
                     CodeLyricsBuilder.visibleCharsAt(codeLine, effPos)
                 }
 
                 if (visibleChars > 0 || isCurrent) {
+                    val dist = activeLineIdx - idx
+                    val targetAlpha = when {
+                        isCurrent -> 1f
+                        dist == 1 -> 0.90f
+                        dist == 2 -> 0.58f
+                        dist == 3 -> 0.34f
+                        dist >= 4 -> 0.16f
+                        else -> 0.85f
+                    }
+                    val blurDp = when {
+                        isCurrent || dist <= 1 -> 0.dp
+                        dist == 2 -> 1.4.dp
+                        dist == 3 -> 2.8.dp
+                        else -> 4.2.dp
+                    }
+                    val rowAlpha by animateFloatAsState(
+                        targetValue = targetAlpha,
+                        animationSpec = tween(durationMillis = 360),
+                        label = "ideLineAlpha"
+                    )
+
+                    val isTypingNow = isPlaying && isCurrent && visibleChars < codeLine.totalChars
+                    val effectiveCaretAlpha = if (isTypingNow) 1f else cursorBlink
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
+                            .graphicsLayer { alpha = rowAlpha }
+                            .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isCurrent) activePillBg else Color.Transparent)
+                            .then(
                                 if (isCurrent) {
-                                    if (isDarkPhase) Color(0x1FFFFFFF) else Color(0x14000000)
-                                } else Color.Transparent
+                                    Modifier.border(0.9.dp, activePillBorder, RoundedCornerShape(10.dp))
+                                } else Modifier
                             )
-                            .padding(vertical = 3.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.Top
+                            .padding(horizontal = 8.dp, vertical = if (isCurrent) 9.dp else 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = codeLine.lineNo.toString().padStart(2, ' '),
+                            text = codeLine.lineNo.toString().padStart(2, '0'),
                             color = gutterInk,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            modifier = Modifier.width(26.dp)
+                            fontSize = 10.5.sp,
+                            modifier = Modifier.width(24.dp)
                         )
 
-                        Column(modifier = Modifier.weight(1f)) {
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             val indentStr = "  ".repeat(codeLine.indent)
-                            val rendered = buildCodeAnnotatedString(
-                                line = codeLine,
-                                visibleChars = visibleChars,
-                                indentStr = indentStr,
-                                isDark = isDarkPhase,
-                                showCursor = isCurrent
-                            )
+                            val (rendered, errorRanges) = remember(codeLine, visibleChars, indentStr, isDarkPhase) {
+                                buildCodeAnnotatedString(
+                                    line = codeLine,
+                                    visibleChars = visibleChars,
+                                    indentStr = indentStr,
+                                    isDark = isDarkPhase
+                                )
+                            }
+                            var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                            val squiggleColor = if (isDarkPhase) Color(0xFFFF5C5C) else Color(0xFFD93025)
+
                             Text(
                                 text = rendered,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                onTextLayout = { textLayout = it },
+                                modifier = Modifier.drawWithContent {
+                                    drawContent()
+                                    val layout = textLayout ?: return@drawWithContent
+
+                                    // Crisp red wavy squiggly underline under ERROR_TARGET tokens
+                                    for (range in errorRanges) {
+                                        if (range.isEmpty() || range.last >= rendered.length) continue
+                                        val startBox = layout.getBoundingBox(range.first)
+                                        val endBox = layout.getBoundingBox(range.last.coerceAtLeast(range.first))
+                                        val yBase = startBox.bottom - 1.dp.toPx()
+                                        val xStart = startBox.left
+                                        val xEnd = if (startBox.top == endBox.top) endBox.right else size.width
+                                        if (xEnd > xStart + 2f) {
+                                            val wavePath = Path()
+                                            val step = 3.5.dp.toPx()
+                                            val amp = 1.6.dp.toPx()
+                                            var x = xStart
+                                            wavePath.moveTo(x, yBase)
+                                            while (x < xEnd) {
+                                                val phase = ((x - xStart) / step) * PI.toFloat()
+                                                wavePath.lineTo(x, yBase + sin(phase) * amp)
+                                                x += 1.5f
+                                            }
+                                            drawPath(
+                                                path = wavePath,
+                                                color = squiggleColor,
+                                                style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                            )
+                                        }
+                                    }
+
+                                    // Crisp cyan-blue vertical typing caret
+                                    if (isCurrent) {
+                                        val cursorIdx = rendered.length
+                                        val caretRect = if (cursorIdx == 0) {
+                                            androidx.compose.ui.geometry.Rect(0f, 0f, 0f, 18.sp.toPx())
+                                        } else {
+                                            val prevBox = layout.getBoundingBox((cursorIdx - 1).coerceAtLeast(0))
+                                            androidx.compose.ui.geometry.Rect(
+                                                prevBox.right + 1.5.dp.toPx(),
+                                                prevBox.top + 1.dp.toPx(),
+                                                prevBox.right + 4.dp.toPx(),
+                                                prevBox.bottom - 1.dp.toPx()
+                                            )
+                                        }
+                                        drawRoundRect(
+                                            color = caretColor.copy(alpha = effectiveCaretAlpha),
+                                            topLeft = Offset(caretRect.left, caretRect.top),
+                                            size = Size(2.3.dp.toPx(), (caretRect.bottom - caretRect.top).coerceAtLeast(14.dp.toPx())),
+                                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                                        )
+                                    }
+                                }
                             )
 
+                            // Inline red diagnostic pill badge matching the reference video
                             val diag = codeLine.diagnostic
                             if (!diag.isNullOrBlank() && visibleChars >= codeLine.totalChars) {
-                                Text(
-                                    text = "// $diag",
-                                    color = if (isDarkPhase) Color(0xFFF85149) else Color(0xFFB42318),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    fontStyle = FontStyle.Italic
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (isDarkPhase) Color(0xD93A171B) else Color(0xFFFDE8E8))
+                                        .border(
+                                            width = 0.75.dp,
+                                            color = if (isDarkPhase) Color(0xFF752B34) else Color(0xFFF5C2C2),
+                                            shape = RoundedCornerShape(7.dp)
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isDarkPhase) Color(0xFFFF6B6B) else Color(0xFFD93025))
+                                    )
+                                    Text(
+                                        text = diag,
+                                        color = if (isDarkPhase) Color(0xFFFF9696) else Color(0xFFC43838),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -2160,49 +2558,42 @@ private fun buildCodeAnnotatedString(
     line: CodeLine,
     visibleChars: Int,
     indentStr: String,
-    isDark: Boolean,
-    showCursor: Boolean
-) = buildAnnotatedString {
-    append(indentStr)
-    var remaining = visibleChars
-    for (tok in line.tokens) {
-        if (remaining <= 0) break
-        val takeLen = min(tok.text.length, remaining)
-        val slice = tok.text.substring(0, takeLen)
-        val color = when (tok.kind) {
-            CodeTokenKind.KW -> if (isDark) Color(0xFFFF7B72) else Color(0xFFCF222E)
-            CodeTokenKind.FN -> if (isDark) Color(0xFFD2A8FF) else Color(0xFF8250DF)
-            CodeTokenKind.VAR -> if (isDark) Color(0xFF79C0FF) else Color(0xFF0550AE)
-            CodeTokenKind.TYPE -> if (isDark) Color(0xFFFFA657) else Color(0xFF953800)
-            CodeTokenKind.STR -> if (isDark) Color(0xFFA5D6FF) else Color(0xFF0A3069)
-            CodeTokenKind.PUNCT -> if (isDark) Color(0xFFC9D1D9) else Color(0xFF24292F)
-            CodeTokenKind.COMMENT -> if (isDark) Color(0xFF8B949E) else Color(0xFF6E7781)
-            CodeTokenKind.ERROR_TARGET -> if (isDark) Color(0xFFFFA198) else Color(0xFFB42318)
-        }
-        val decoration = if (tok.kind == CodeTokenKind.ERROR_TARGET) {
-            TextDecoration.Underline
-        } else {
-            TextDecoration.None
-        }
-        withStyle(
-            SpanStyle(
-                color = color,
-                textDecoration = decoration,
-                fontStyle = if (tok.kind == CodeTokenKind.COMMENT) FontStyle.Italic else FontStyle.Normal
-            )
-        ) {
-            append(slice)
-        }
-        remaining -= takeLen
-    }
-    if (showCursor) {
-        withStyle(
-            SpanStyle(
-                color = if (isDark) SonidoColors.AcidLime else SonidoColors.OchreAccent,
-                fontWeight = FontWeight.Bold
-            )
-        ) {
-            append("|")
+    isDark: Boolean
+): Pair<androidx.compose.ui.text.AnnotatedString, List<IntRange>> {
+    val errorRanges = ArrayList<IntRange>()
+    val annotated = buildAnnotatedString {
+        append(indentStr)
+        var remaining = visibleChars
+        for (tok in line.tokens) {
+            if (remaining <= 0) break
+            val takeLen = min(tok.text.length, remaining)
+            val slice = tok.text.substring(0, takeLen)
+            val startIdx = length
+            val color = when (tok.kind) {
+                CodeTokenKind.KW, CodeTokenKind.KW_ITALIC -> if (isDark) Color(0xFF5AA2FF) else Color(0xFF2B64D8)
+                CodeTokenKind.FN -> if (isDark) Color(0xFF36C4F0) else Color(0xFF1885B5)
+                CodeTokenKind.DECORATOR -> if (isDark) Color(0xFF38D19A) else Color(0xFF158A68)
+                CodeTokenKind.VAR -> if (isDark) Color(0xFFE6EEF5) else Color(0xFF1D2630)
+                CodeTokenKind.TYPE -> if (isDark) Color(0xFFFFA657) else Color(0xFF953800)
+                CodeTokenKind.STR -> if (isDark) Color(0xFFE88D4F) else Color(0xFFC84B14)
+                CodeTokenKind.PUNCT -> if (isDark) Color(0xFF7E91A3) else Color(0xFF556270)
+                CodeTokenKind.COMMENT -> if (isDark) Color(0xFF647484) else Color(0xFF7D8894)
+                CodeTokenKind.ERROR_TARGET -> if (isDark) Color(0xFF36C4F0) else Color(0xFF1885B5)
+            }
+            val italic = tok.kind == CodeTokenKind.COMMENT || tok.kind == CodeTokenKind.KW_ITALIC
+            withStyle(
+                SpanStyle(
+                    color = color,
+                    fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal
+                )
+            ) {
+                append(slice)
+            }
+            if (tok.kind == CodeTokenKind.ERROR_TARGET) {
+                errorRanges.add(startIdx until length)
+            }
+            remaining -= takeLen
         }
     }
+    return annotated to errorRanges
 }

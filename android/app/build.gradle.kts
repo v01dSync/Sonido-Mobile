@@ -11,8 +11,10 @@ android {
         applicationId = "com.sonido.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        val propVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
+        val propVersionName = (project.findProperty("appVersionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        versionCode = propVersionCode ?: 2
+        versionName = propVersionName ?: "0.1.1"
 
         ndk {
             abiFilters += listOf("x86_64", "arm64-v8a")

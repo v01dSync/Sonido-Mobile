@@ -32,9 +32,11 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +44,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.sonido.mobile.platform.AppUpdateState
+import com.sonido.mobile.platform.UpdateStatus
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,7 +96,12 @@ fun SettingsScreen(
     onScanDeviceAudio: () -> Unit,
     onPickLocalAudioFile: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
-    onSelectUiStyle: (UiStyle) -> Unit
+    onSelectUiStyle: (UiStyle) -> Unit,
+    updateState: AppUpdateState = AppUpdateState(),
+    onCheckForUpdates: () -> Unit = {},
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onToggleIncludePrereleases: (Boolean) -> Unit = {},
+    onOpenReleasesPage: () -> Unit = {}
 ) {
     val s = LocalSonidoSurfaces.current
     var showSpotifyLinkDialog by remember { mutableStateOf(false) }
@@ -514,6 +523,157 @@ fun SettingsScreen(
                         Text("Pick File", fontSize = 12.sp)
                     }
                 }
+                }
+            }
+        }
+
+        // App & Updates Card (Manual check + optional auto-check / pre-release toggles)
+        item {
+            val isChecking = updateState.status == UpdateStatus.CHECKING
+            val isBusy = isChecking || updateState.status == UpdateStatus.DOWNLOADING || updateState.status == UpdateStatus.VERIFYING
+            SonidoSurfaceCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 22.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = s.accent
+                            )
+                            Column {
+                                Text(
+                                    text = "App & Updates",
+                                    color = s.ink,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Installed: v${updateState.currentVersion} (build ${updateState.currentVersionCode})",
+                                    color = s.inkMuted,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+
+                    updateState.message?.takeIf { it.isNotBlank() }?.let { msg ->
+                        val msgColor = when (updateState.status) {
+                            UpdateStatus.ERROR -> Color(0xFFFF6B6B)
+                            UpdateStatus.AVAILABLE, UpdateStatus.UP_TO_DATE -> s.accent
+                            else -> s.inkMuted
+                        }
+                        Text(
+                            text = msg,
+                            color = msgColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onCheckForUpdates,
+                            enabled = !isBusy,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = s.accent),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            if (isChecking) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Checking...", fontSize = 12.sp)
+                            } else {
+                                Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (updateState.status == UpdateStatus.AVAILABLE) "View Update" else "Check for Updates",
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenReleasesPage,
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Releases", fontSize = 12.sp)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-check on launch",
+                                color = s.ink,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Checks GitHub Releases every 12 hours",
+                                color = s.inkMuted,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Switch(
+                            checked = updateState.autoCheckEnabled,
+                            onCheckedChange = onToggleAutoCheckUpdates,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = s.accent
+                            )
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Include pre-releases",
+                                color = s.ink,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Receive alpha / RC builds in update checks",
+                                color = s.inkMuted,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Switch(
+                            checked = updateState.includePrereleases,
+                            onCheckedChange = onToggleIncludePrereleases,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = s.accent
+                            )
+                        )
+                    }
                 }
             }
         }

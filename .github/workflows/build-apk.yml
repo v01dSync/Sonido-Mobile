@@ -90,12 +90,27 @@ jobs:
             RELEASE_NAME="Sonido Mobile ${RAW_TAG}"
           fi
 
+          CLEAN_VER="${RAW_TAG#v}"
+          CLEAN_VER="${CLEAN_VER%%-*}"
+          IFS='.' read -r VMAJ VMIN VPAT <<< "$CLEAN_VER"
+          VMAJ=${VMAJ:-0}
+          VMIN=${VMIN:-1}
+          VPAT=${VPAT:-0}
+          if [[ "$VMAJ" =~ ^[0-9]+$ ]] && [[ "$VMIN" =~ ^[0-9]+$ ]] && [[ "$VPAT" =~ ^[0-9]+$ ]]; then
+            APP_VERSION_CODE=$(( VMAJ * 10000 + VMIN * 100 + VPAT ))
+          else
+            APP_VERSION_CODE=$(( ${GITHUB_RUN_NUMBER:-1} + 10 ))
+          fi
+          APP_VERSION_NAME="${RAW_TAG#v}"
+
           echo "release_tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
           echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
           echo "is_beta=${IS_BETA}" >> "$GITHUB_OUTPUT"
           echo "version_label=${RAW_TAG}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release: tag=${RAW_TAG}, name=${RELEASE_NAME}, prerelease=${IS_PRERELEASE}"
+          echo "app_version_name=${APP_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "app_version_code=${APP_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=${RAW_TAG}, name=${RELEASE_NAME}, versionName=${APP_VERSION_NAME}, versionCode=${APP_VERSION_CODE}, prerelease=${IS_PRERELEASE}"
 
       - name: Set up JDK 25
         uses: actions/setup-java@v5
@@ -159,7 +174,9 @@ jobs:
 
       - name: Build Debug & Release APKs
         run: |
-          gradle -p android assembleDebug assembleRelease --no-daemon
+          gradle -p android assembleDebug assembleRelease --no-daemon \
+            -PappVersionName="${{ steps.meta.outputs.app_version_name }}" \
+            -PappVersionCode="${{ steps.meta.outputs.app_version_code }}"
 
       - name: Prepare & verify APK artifacts
         env:

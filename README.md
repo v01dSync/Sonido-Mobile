@@ -29,8 +29,11 @@ Prebuilt universal Android APKs (`arm64-v8a` + `x86_64`) are published on the **
   - Multi-provider lyrics resolution (`Auto`, `Apple TTML / BetterLyrics`, `LastWave`, `LyricsPlus`, `NetEase`, `LRCLIB`, `YouTube Music`).
   - Smooth 60fps interpolated active word-by-word sweep with soft white bloom, gentle active-word float & sway, depth-of-field blur on inactive lines, animated `• • •` interlude dots, seamless transparent edge fade, timing offset controls (`±0.25s`), tap-to-seek, pinned bottom playback scrubber, and **Romanize** mode.
   - **Cover-Page Inline Lyrics Peek**: Tap the Now Playing cover art in either Liquid Glass or Solid Expressive mode to preview live synced lyrics directly on the cover.
-  - **Cinema Stage**: 4 full-screen visualizers (`Constellation`, `Editorial`, `Messages` with iOS-style bubbles & Maps/Radar cards, `Code IDE`), detached two-capsule dock, clean romanized-only rendering with CJK/Japanese wrapping fixes, and one-tap Now Playing navigation from the bottom track capsule.
+  - **Cinema Stage**: 4 full-screen visualizers (`Constellation`, `Editorial`, `Messages` with iOS-style bubbles & Maps/Radar cards, and revamped `Code IDE` with slanted floating editor, depth-of-field blur, Light ↔ Dark auto-flip, filename pill, wavy error underlines & diagnostic badges, and Python/TypeScript/Rust syntax modes), detached two-capsule dock with Cinema Stage settings popover (`Album Blur`, `Lockscreen Clock`, `IDE Mode`, `Code Language`, `Sync Offset`), clean romanized-only rendering with CJK/Japanese wrapping fixes, and one-tap Now Playing navigation from the bottom track capsule.
 - **Swipe Gestures**: Swipe up from Now Playing to open the **Up Next** queue drawer; swipe down to dismiss.
+- **In-App Updates (`Settings → App & Updates`)**
+  - Manual **Check for Updates** button plus optional throttled launch check (every 12h) and pre-release toggle against GitHub Releases.
+  - Downloads matching universal APKs with live progress, verifies SHA-256 against `SHA256SUMS.txt`, handles Android 8+ install permission cleanly, and opens the system installer.
 
 ## Architecture
 

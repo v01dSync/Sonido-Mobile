@@ -18,10 +18,24 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,8 +45,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.media3.session.MediaController
@@ -43,7 +61,9 @@ import com.sonido.mobile.audio.SonidoPlaybackService
 import com.sonido.mobile.auth.WebLoginActivity
 import com.sonido.mobile.auth.WebLoginProvider
 import com.sonido.mobile.data.SonidoRepository
+import com.sonido.mobile.platform.AppUpdateManager
 import com.sonido.mobile.platform.LocalMediaScanner
+import com.sonido.mobile.platform.UpdateStatus
 import com.sonido.mobile.ui.components.FloatingBottomChrome
 import com.sonido.mobile.ui.components.MainTab
 import com.sonido.mobile.ui.components.TrackActionsSheet
@@ -74,6 +94,7 @@ import kotlin.random.Random
 class MainActivity : ComponentActivity() {
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    private lateinit var updateManager: AppUpdateManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,13 +102,26 @@ class MainActivity : ComponentActivity() {
         requestNeededPermissions()
 
         val repo = (application as SonidoApp).repository
+        updateManager = AppUpdateManager(applicationContext)
 
         setContent {
             val darkMode by repo.darkMode.collectAsState()
             val uiStyle by repo.uiStyle.collectAsState()
             SonidoTheme(darkTheme = darkMode, uiStyle = uiStyle) {
-                SonidoAppShell(repo = repo, darkMode = darkMode, uiStyle = uiStyle)
+                SonidoAppShell(
+                    repo = repo,
+                    updateManager = updateManager,
+                    darkMode = darkMode,
+                    uiStyle = uiStyle
+                )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::updateManager.isInitialized) {
+            updateManager.onHostResume()
         }
     }
 
@@ -125,12 +159,18 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SonidoAppShell(
     repo: SonidoRepository,
+    updateManager: AppUpdateManager,
     darkMode: Boolean,
     uiStyle: com.sonido.mobile.data.UiStyle
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val updateState by updateManager.state.collectAsState()
+
+    LaunchedEffect(Unit) {
+        updateManager.autoCheckIfDue()
+    }
 
     val playback by repo.playbackMeta.collectAsState()
     val palette by repo.palette.collectAsState()
@@ -593,7 +633,12 @@ private fun SonidoAppShell(
                     onScanDeviceAudio = { scanDeviceAudio() },
                     onPickLocalAudioFile = { audioFilePicker.launch(arrayOf("audio/*")) },
                     onToggleDarkMode = { repo.setDarkMode(it) },
-                    onSelectUiStyle = { repo.setUiStyle(it) }
+                    onSelectUiStyle = { repo.setUiStyle(it) },
+                    updateState = updateState,
+                    onCheckForUpdates = { updateManager.checkForUpdates(manual = true) },
+                    onToggleAutoCheckUpdates = { updateManager.setAutoCheckEnabled(it) },
+                    onToggleIncludePrereleases = { updateManager.setIncludePrereleases(it) },
+                    onOpenReleasesPage = { updateManager.openReleasePage() }
                 )
             }
         }
@@ -764,10 +809,170 @@ private fun SonidoAppShell(
                     showCinema = false
                     showNowPlaying = true
                 },
+                onAdjustOffset = { repo.adjustLyricsOffset(it) },
+                onResetOffset = { repo.resetLyricsOffset() },
                 onClose = { showCinema = false }
             )
         }
     }
+    }
+
+    if (updateState.showDialog) {
+        val info = updateState.updateInfo
+        AlertDialog(
+            onDismissRequest = {
+                if (updateState.status != UpdateStatus.DOWNLOADING && updateState.status != UpdateStatus.VERIFYING) {
+                    updateManager.dismissDialog()
+                }
+            },
+            title = {
+                Text(
+                    text = when (updateState.status) {
+                        UpdateStatus.DOWNLOADING -> "Downloading ${info?.tagName ?: "Update"}"
+                        UpdateStatus.VERIFYING -> "Verifying Update"
+                        UpdateStatus.NEEDS_INSTALL_PERMISSION -> "Permission Needed"
+                        UpdateStatus.READY_TO_INSTALL -> "Ready to Install"
+                        UpdateStatus.ERROR -> "Update Error"
+                        else -> "Update Available: ${info?.tagName ?: ""}"
+                    }
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when (updateState.status) {
+                        UpdateStatus.DOWNLOADING -> {
+                            val pct = (updateState.progress * 100f).toInt().coerceIn(0, 100)
+                            val readMb = updateState.bytesRead / (1024f * 1024f)
+                            val totalMb = updateState.totalBytes / (1024f * 1024f)
+                            LinearProgressIndicator(
+                                progress = { updateState.progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape)
+                            )
+                            Text(
+                                text = if (totalMb > 0f) {
+                                    "$pct% · %.1f / %.1f MB".format(readMb, totalMb)
+                                } else {
+                                    "$pct% · %.1f MB".format(readMb)
+                                },
+                                fontSize = 12.5.sp
+                            )
+                        }
+                        UpdateStatus.VERIFYING -> {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape)
+                            )
+                            Text("Verifying SHA-256 checksum against SHA256SUMS.txt...", fontSize = 12.5.sp)
+                        }
+                        UpdateStatus.NEEDS_INSTALL_PERMISSION -> {
+                            Text(
+                                text = "Enable \"Allow from this source\" for Sonido Mobile in the screen that opened, then return here to install ${info?.tagName ?: "the update"}.",
+                                fontSize = 13.sp
+                            )
+                        }
+                        UpdateStatus.READY_TO_INSTALL -> {
+                            Text(
+                                text = "Installer opened for ${info?.tagName ?: "the update"}. Tap Install to update without losing your playlists or downloads.",
+                                fontSize = 13.sp
+                            )
+                        }
+                        UpdateStatus.ERROR -> {
+                            Text(
+                                text = updateState.message ?: "Could not complete update.",
+                                fontSize = 13.sp
+                            )
+                        }
+                        else -> {
+                            val sizeMb = (info?.apkSizeBytes ?: 0L) / (1024f * 1024f)
+                            Text(
+                                text = buildString {
+                                    append("Current: v${updateState.currentVersion} → New: ${info?.tagName ?: ""}")
+                                    if (sizeMb > 0f) append(" (%.1f MB)".format(sizeMb))
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (!info?.releaseNotes.isNullOrBlank()) {
+                                Text(
+                                    text = info!!.releaseNotes.take(1800),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                when (updateState.status) {
+                    UpdateStatus.DOWNLOADING, UpdateStatus.VERIFYING -> {
+                        TextButton(onClick = { updateManager.cancelDownload() }) {
+                            Text("Cancel")
+                        }
+                    }
+                    UpdateStatus.NEEDS_INSTALL_PERMISSION -> {
+                        TextButton(onClick = { updateManager.openUnknownAppsSettings() }) {
+                            Text("Open Settings")
+                        }
+                    }
+                    UpdateStatus.READY_TO_INSTALL -> {
+                        TextButton(onClick = { updateManager.installDownloadedApk() }) {
+                            Text("Install Again")
+                        }
+                    }
+                    UpdateStatus.ERROR -> {
+                        TextButton(onClick = { updateManager.downloadAndInstall() }) {
+                            Text("Retry")
+                        }
+                    }
+                    else -> {
+                        TextButton(onClick = { updateManager.downloadAndInstall() }) {
+                            Text("Update Now")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                when (updateState.status) {
+                    UpdateStatus.AVAILABLE -> {
+                        Row {
+                            TextButton(onClick = { updateManager.skipCurrentUpdate() }) {
+                                Text("Skip")
+                            }
+                            TextButton(onClick = { updateManager.dismissDialog() }) {
+                                Text("Later")
+                            }
+                        }
+                    }
+                    UpdateStatus.ERROR -> {
+                        Row {
+                            TextButton(onClick = { updateManager.openReleasePage() }) {
+                                Text("Releases")
+                            }
+                            TextButton(onClick = { updateManager.dismissDialog() }) {
+                                Text("Close")
+                            }
+                        }
+                    }
+                    UpdateStatus.NEEDS_INSTALL_PERMISSION, UpdateStatus.READY_TO_INSTALL -> {
+                        TextButton(onClick = { updateManager.dismissDialog() }) {
+                            Text("Close")
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        )
     }
 
     sheetTrack?.let { target ->
